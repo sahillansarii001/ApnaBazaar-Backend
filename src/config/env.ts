@@ -15,6 +15,7 @@ const environmentSchema = z.object({
     .string()
     .min(1)
     .default('mongodb://localhost:27017/apnabazaar'),
+  DATABASE_FALLBACK_URL: z.string().optional().default(''),
   JWT_SECRET: z
     .string()
     .min(16)
@@ -39,15 +40,11 @@ const environmentSchema = z.object({
   FIREBASE_CLIENT_EMAIL: z.string().optional().default(''),
   FIREBASE_PRIVATE_KEY: z.string().optional().default(''),
   GOOGLE_MAPS_API_KEY: z.string().optional().default(''),
-  SMTP_HOST: z.string().optional().default(''),
-  SMTP_PORT: z.coerce.number().int().optional().default(587),
-  SMTP_USER: z.string().optional().default(''),
-  SMTP_PASS: z.string().optional().default(''),
-  SMTP_FROM: z.string().optional().default('noreply@apnabazaar.local'),
-  TWILIO_ACCOUNT_SID: z.string().optional().default(''),
-  TWILIO_AUTH_TOKEN: z.string().optional().default(''),
-  TWILIO_PHONE_NUMBER: z.string().optional().default(''),
-  TWILIO_WHATSAPP_NUMBER: z.string().optional().default(''),
+  RESEND_API_KEY: z.string().optional().default(''),
+  RESEND_FROM_EMAIL: z
+    .string()
+    .optional()
+    .default('Apna Bazaar <onboarding@resend.dev>'),
   PLATFORM_COMMISSION_RATE: z.coerce.number().min(0).max(0.5).default(0.04),
   DEFAULT_BUILDING_DELIVERY_FEE: z.coerce.number().min(0).default(15),
 });
@@ -80,12 +77,6 @@ export const integrationFlags = {
     env.FIREBASE_PROJECT_ID && env.FIREBASE_CLIENT_EMAIL && env.FIREBASE_PRIVATE_KEY
   ),
   googleMapsConfigured: Boolean(env.GOOGLE_MAPS_API_KEY),
-  emailConfigured: Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS),
-  smsConfigured: Boolean(
-    env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_PHONE_NUMBER
-  ),
-  whatsappConfigured: Boolean(
-    env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_WHATSAPP_NUMBER
-  ),
+  emailConfigured: Boolean(env.RESEND_API_KEY),
   redisConfigured: Boolean(env.REDIS_URL),
 } as const;

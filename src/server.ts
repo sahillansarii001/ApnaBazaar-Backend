@@ -61,6 +61,9 @@ async function startServer(): Promise<void> {
 }
 
 startServer().catch((error) => {
-  logger.error({ err: error }, 'Failed to start Apna Bazaar backend server');
+  logger.error(
+    { reason: error instanceof Error ? error.message : String(error) },
+    'Failed to start Apna Bazaar backend server'
+  );
   process.exit(1);
 });

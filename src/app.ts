@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import pinoHttp from 'pino-http';
 import swaggerUi from 'swagger-ui-express';
 import { env, integrationFlags } from '@/config/env';
+import { getDatabaseConnectionMode } from '@/config/database';
 import { logger } from '@/config/logger';
 import { openApiSpec } from '@/config/swagger';
 import { getQueueDriverStatus } from '@/jobs/queueManager';
@@ -93,6 +94,7 @@ export function createApp() {
       service: 'apnabazaar-backend',
       environment: env.NODE_ENV,
       database: databaseConnected ? 'connected' : 'disconnected',
+      databaseMode: getDatabaseConnectionMode(),
       queueDriver: getQueueDriverStatus(),
       integrations: integrationFlags,
       timestamp: new Date().toISOString(),

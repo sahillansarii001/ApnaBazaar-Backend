@@ -3,16 +3,73 @@ import { env } from '@/config/env';
 import { logger } from '@/config/logger';
 
 let replicaSetSupported: boolean | null = null;
+let activeDatabaseMode: 'primary' | 'fallback' = 'primary';
+let connectionListenersAttached = false;
 
-export async function connectDatabase(mongoUri = env.DATABASE_URL): Promise<void> {
-  if (mongoose.connection.readyState === 1) {
-    return;
+function extractServerErrorDetails(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return String(error);
   }
+  const baseMessage = error.message || error.name;
+  const reason = (error as Error & {
+    reason?: { servers?: Map<string, { error?: { message?: string } }> };
+  }).reason;
+  if (!reason?.servers || typeof reason.servers.values !== 'function') {
+    return baseMessage;
+  }
+  const shardErrors: string[] = [];
+  for (const desc of reason.servers.values()) {
+    if (desc?.error?.message) {
+      shardErrors.push(desc.error.message);
+    }
+  }
+  return shardErrors.length > 0 ? `${baseMessage} (${shardErrors[0]})` : baseMessage;
+}
+
+function describeConnectionFailure(error: unknown): string {
+  const details = extractServerErrorDetails(error);
+  if (
+    details.includes('tlsv1 alert internal error') ||
+    details.includes('SSL alert number 80') ||
+    details.includes('whitelist')
+  ) {
+    return 'MongoDB Atlas rejected TLS handshake. Ensure your current public IP or 0.0.0.0/0 is active in Atlas Network Access and the cluster is unpaused.';
+  }
+  if (details.includes('ECONNREFUSED') || details.includes('ENOTFOUND')) {
+    return 'Database host is unreachable or DNS lookup failed.';
+  }
+  if (details.toLowerCase().includes('authentication failed')) {
+    return 'MongoDB authentication failed. Verify database username and password in DATABASE_URL.';
+  }
+  return details;
+}
+
+function attachConnectionListeners(): void {
+  if (connectionListenersAttached) return;
+  connectionListenersAttached = true;
+
+  mongoose.connection.on('error', (error) => {
+    logger.error({ reason: describeConnectionFailure(error) }, 'MongoDB runtime connection error');
+  });
+
+  mongoose.connection.on('disconnected', () => {
+    logger.warn({ mode: activeDatabaseMode }, 'MongoDB connection closed');
+  });
+}
+
+async function openMongooseConnection(
+  mongoUri: string,
+  mode: 'primary' | 'fallback'
+): Promise<void> {
+  attachConnectionListeners();
 
   await mongoose.connect(mongoUri, {
     autoIndex: true,
-    serverSelectionTimeoutMS: 5000,
+    family: 4,
+    serverSelectionTimeoutMS: mode === 'primary' ? 6000 : 8000,
   });
+
+  activeDatabaseMode = mode;
 
   try {
     const adminApi = mongoose.connection.db?.admin();
@@ -21,12 +78,54 @@ export async function connectDatabase(mongoUri = env.DATABASE_URL): Promise<void
       | undefined;
     replicaSetSupported = Boolean(helloResult?.setName);
     logger.info(
-      { replicaSetSupported, dbName: mongoose.connection.name },
+      { replicaSetSupported, dbName: mongoose.connection.name, mode },
       'Connected to MongoDB via Mongoose'
     );
   } catch (error) {
     replicaSetSupported = false;
-    logger.warn({ err: error }, 'Connected to MongoDB without replica set metadata');
+    logger.warn({ err: error, mode }, 'Connected to MongoDB without replica set metadata');
+  }
+}
+
+export async function connectDatabase(mongoUri = env.DATABASE_URL): Promise<void> {
+  if (mongoose.connection.readyState === 1) {
+    return;
+  }
+
+  try {
+    await openMongooseConnection(mongoUri, 'primary');
+  } catch (primaryError) {
+    const reason = describeConnectionFailure(primaryError);
+    const canUseDevFallback =
+      env.NODE_ENV === 'development' &&
+      mongoUri === env.DATABASE_URL &&
+      Boolean(env.DATABASE_FALLBACK_URL);
+
+    if (!canUseDevFallback) {
+      logger.error({ reason }, 'Primary MongoDB connection failed');
+      throw new Error(reason, { cause: primaryError });
+    }
+
+    logger.warn(
+      { reason, fallbackMode: 'development-local' },
+      'Primary MongoDB unreachable; falling back cleanly to DATABASE_FALLBACK_URL'
+    );
+
+    await disconnectDatabase();
+
+    try {
+      await openMongooseConnection(env.DATABASE_FALLBACK_URL, 'fallback');
+    } catch (fallbackError) {
+      const fallbackReason = describeConnectionFailure(fallbackError);
+      logger.error(
+        { primaryReason: reason, fallbackReason },
+        'Both primary and fallback MongoDB connections failed'
+      );
+      throw new Error(
+        `Primary DB failed (${reason}); Fallback DB failed (${fallbackReason})`,
+        { cause: fallbackError }
+      );
+    }
   }
 }
 
@@ -34,6 +133,10 @@ export async function disconnectDatabase(): Promise<void> {
   if (mongoose.connection.readyState !== 0) {
     await mongoose.disconnect();
   }
+}
+
+export function getDatabaseConnectionMode(): 'primary' | 'fallback' {
+  return activeDatabaseMode;
 }
 
 export function isReplicaTransactionSupported(): boolean {

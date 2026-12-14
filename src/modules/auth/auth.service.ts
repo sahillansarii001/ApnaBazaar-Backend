@@ -7,7 +7,7 @@ import {
   type ClientRoleSlug,
   type RoleType,
 } from '@/constants/domainRules';
-import { dispatchSmsOrWhatsApp } from '@/integrations/messaging/notificationChannelsAdapter';
+import { dispatchEmailNotification } from '@/integrations/messaging/notificationChannelsAdapter';
 import {
   issueAppAccessToken,
   syncUserWithSupabaseAuth,
@@ -365,17 +365,17 @@ export const authService = {
       expiresAt: new Date(Date.now() + 5 * 60 * 1000),
     });
 
-    const smsResult = await dispatchSmsOrWhatsApp({
-      phone: normalizedPhone,
-      message: `Your Apna Bazaar verification code is ${numericOtp}. Valid for 5 minutes.`,
-      channel: 'SMS',
+    const emailResult = await dispatchEmailNotification({
+      toEmail: user.email,
+      subject: 'Your Apna Bazaar Verification Code',
+      textBody: `Your Apna Bazaar verification code is ${numericOtp}. Valid for 5 minutes.`,
     });
 
     return {
       phone: normalizedPhone,
       purpose: params.purpose,
       expiresInSeconds: 300,
-      smsDispatched: smsResult.delivered,
+      emailDispatched: emailResult.delivered,
     };
   },
 

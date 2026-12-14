@@ -12,7 +12,7 @@ This backend powers all five React Native / Expo mobile applications inside a si
 - **Database Choice (MongoDB + Mongoose)**: Although initial specs suggested PostgreSQL/Prisma, MongoDB (`localhost:27017/apnabazaar` locally, `mongoose` `^8.13.2`) was chosen with `runAtomicSession` (`src/config/database.ts`), which executes multi-document transactions on replica sets/Atlas and falls back gracefully on standalone local `mongod`.
 - **Single Unified Role-Verified Auth**: Authentication verifies Supabase tokens (when configured) or local HMAC JWT + bcryptjs password hashes against `User` and `UserRoleAssignment` records in MongoDB. Clients supply a requested portal role on `/api/v1/auth/login`; the backend rejects mismatched roles (`403`) and blocked/suspended users (`403`).
 - **Integer Paise Money Handling**: Currency helpers (`src/utils/money.ts`) calculate discounts, shipping shares, platform commission, and gateway amounts in integer paise to prevent floating-point drift.
-- **Third-Party Adapter Fallbacks**: Integrations (`Supabase Auth`, `Razorpay`, `Cloudinary`, `Firebase FCM`, `Google Maps`, `SMTP/Twilio`, `Redis/BullMQ`) run against real external APIs when keys are configured in `.env` and expose local sandbox/in-process fallbacks for offline development and automated tests.
+- **Third-Party Adapter Fallbacks**: Integrations (`Supabase Auth`, `Razorpay`, `Cloudinary`, `Firebase FCM`, `Google Maps`, `Resend`, `Redis/BullMQ`) run against real external APIs when keys are configured in `.env` and expose local sandbox/in-process fallbacks for offline development and automated tests.
 - **Build Path Resolution**: TypeScript builds use `tsc && tsc-alias` so compiled CommonJS modules under `dist/` resolve `@/*` aliases cleanly under `node dist/server.js`.
 
 ## 3. Technology Stack
@@ -21,7 +21,7 @@ This backend powers all five React Native / Expo mobile applications inside a si
 - **Database & ODM**: MongoDB, Mongoose `^8.13.2` (58 normalized models)
 - **Validation & Security**: `zod`, `helmet`, `cors`, `compression`, `express-rate-limit`, `bcryptjs`, `jsonwebtoken`, `multer`
 - **Realtime & Queues**: `socket.io`, `bullmq`, `ioredis` (with in-process sweeper fallback when `REDIS_URL` is blank)
-- **External Integrations**: `@supabase/supabase-js`, `razorpay`, `cloudinary`, `firebase-admin`, `nodemailer`, `qrcode`, Google Maps REST/HTTP adapter
+- **External Integrations**: `@supabase/supabase-js`, `razorpay`, `cloudinary`, `firebase-admin`, `resend`, `qrcode`, Google Maps REST/HTTP adapter
 - **Observability & Docs**: `pino`, `pino-http`, `swagger-ui-express` (`/api-docs`, `/api/v1/docs.json`)
 - **Testing & Linting**: Jest `^29.7.0`, `ts-jest`, `supertest`, ESLint `^9.24.0`
 
@@ -96,7 +96,7 @@ Key relationships:
 Every source, test, and configuration file inside `Server/` (`88` files total) serves a specific role:
 
 ### Root Configuration & Documentation
-- `.env.example`: Environment variable template documenting database, JWT, QR secret, Supabase, Redis, Razorpay, Cloudinary, Firebase, Google Maps, SMTP/Twilio, and commission placeholders.
+- `.env.example`: Environment variable template documenting database, JWT, QR secret, Supabase, Redis, Razorpay, Cloudinary, Firebase, Google Maps, Resend email, and commission placeholders.
 - `.gitignore`: Excludes `node_modules/`, `dist/`, `coverage/`, `uploads/`, `.env*` secrets, log artifacts, and OS temporary files.
 - `README.md`: Backend repository title and entry placeholder.
 - `agent.md`: Complete backend architecture, database schema, endpoint, security, integration, testing, and per-file technical reference.
@@ -109,7 +109,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 ### Application Bootstrap & Config (`src/`)
 - `src/app.ts`: Express factory configuring Helmet, CORS, compression, raw-body JSON parser, Pino HTTP logger, rate limiters, `/health`, Swagger docs, and all 26 `/api/v1/*` routers.
 - `src/server.ts`: Entrypoint connecting MongoDB, seeding in development, starting Socket.IO gateway and queue workers, and binding graceful `SIGINT`/`SIGTERM` shutdown.
-- `src/config/database.ts`: Mongoose connection manager detecting replica set support (`hello: 1`) and providing `runAtomicSession` transaction fallback.
+- `src/config/database.ts`: Mongoose connection manager (`family: 4`, `6s`/`8s` timeouts) detecting replica set support, translating Atlas TLS/whitelist/auth errors cleanly, and falling back to `DATABASE_FALLBACK_URL` in development when primary DB is unreachable.
 - `src/config/env.ts`: Zod-validated runtime configuration schema exporting typed `env` and external service `integrationFlags`.
 - `src/config/logger.ts`: Structured Pino logger instance masking authorization and secret fields.
 - `src/config/swagger.ts`: OpenAPI 3 specification metadata rendered at `/api-docs` and `/api/v1/docs.json`.
@@ -135,7 +135,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 ### External Service Adapters (`src/integrations/`)
 - `src/integrations/cloudinary/cloudinaryAdapter.ts`: Cloudinary signed uploader handling public assets vs. authenticated private KYC documents.
 - `src/integrations/maps/googleMapsAdapter.ts`: Google Maps forward/reverse geocoding and distance computation with Haversine fallback when unconfigured.
-- `src/integrations/messaging/notificationChannelsAdapter.ts`: Multi-channel notification dispatcher bridging Firebase FCM push, Nodemailer SMTP email, and Twilio SMS/WhatsApp.
+- `src/integrations/messaging/notificationChannelsAdapter.ts`: Multi-channel notification dispatcher bridging Firebase FCM push and Resend transactional email (`dispatchEmailNotification`).
 - `src/integrations/razorpay/razorpayAdapter.ts`: Razorpay order creation, HMAC signature verification, webhook verification, refunds, and sandbox authorization helper.
 - `src/integrations/supabase/supabaseAuthAdapter.ts`: Supabase Auth verification adapter using `@supabase/supabase-js` `getUser` and HS256 JWT fallback without ESM loader issues.
 
@@ -229,7 +229,7 @@ When `Client` runs with `EXPO_PUBLIC_USE_MOCK_DATA=false`:
 ## 13. Deployment & Environment Variables
 
 Run locally:
-1. Copy `.env.example` to `.env` and configure MongoDB (`DATABASE_URL`), strong random secrets (`JWT_SECRET`, `QR_SIGNING_SECRET`), and any external provider keys (`SUPABASE_*`, `RAZORPAY_*`, `CLOUDINARY_*`, `FIREBASE_*`, `GOOGLE_MAPS_API_KEY`, `REDIS_URL`, `SMTP_*`, `TWILIO_*`). Note production (`NODE_ENV=production`) throws on startup if `JWT_SECRET` or `QR_SIGNING_SECRET` still holds dev/placeholder strings.
+1. Copy `.env.example` to `.env` and configure MongoDB (`DATABASE_URL` and optional `DATABASE_FALLBACK_URL`), strong random secrets (`JWT_SECRET`, `QR_SIGNING_SECRET`), and any external provider keys (`SUPABASE_*`, `RAZORPAY_*`, `CLOUDINARY_*`, `FIREBASE_*`, `GOOGLE_MAPS_API_KEY`, `REDIS_URL`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`). Note production (`NODE_ENV=production`) throws on startup if `JWT_SECRET` or `QR_SIGNING_SECRET` still holds dev/placeholder strings.
 2. Run `npm ci`, `npm run build`, `npm run sync:indexes`, `npm run seed` (dev only), and `npm start`.
 
 ## 14. Known Pending Items & Operational Notes
