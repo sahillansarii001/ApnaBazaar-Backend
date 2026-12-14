@@ -108,7 +108,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 
 ### Application Bootstrap & Config (`src/`)
 - `src/app.ts`: Express factory configuring Helmet, CORS, compression, raw-body JSON parser, Pino HTTP logger, rate limiters, `/health`, Swagger docs, and all 26 `/api/v1/*` routers.
-- `src/server.ts`: Entrypoint connecting MongoDB, seeding in development, starting Socket.IO gateway and queue workers, logging reachable localhost and LAN IPv4 API URLs, and binding graceful `SIGINT`/`SIGTERM` shutdown.
+- `src/server.ts`: Entrypoint connecting MongoDB, seeding in development, starting Socket.IO gateway and queue workers, reporting `EADDRINUSE`/`EACCES` bind errors with resource cleanup, logging localhost/LAN IPv4 endpoints, and closing keep-alive connections on shutdown.
 - `src/config/database.ts`: Mongoose connection manager (`family: 4`, `6s`/`8s` timeouts) detecting replica set support, translating Atlas TLS/whitelist/auth errors cleanly, and falling back to `DATABASE_FALLBACK_URL` in development when primary DB is unreachable.
 - `src/config/env.ts`: Zod-validated runtime configuration schema exporting typed `env` and external service `integrationFlags`.
 - `src/config/logger.ts`: Structured Pino logger instance masking authorization and secret fields.
