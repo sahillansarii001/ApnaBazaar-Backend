@@ -2,6 +2,7 @@ import type { NotificationChannel } from '@/constants/domainRules';
 import {
   dispatchEmailNotification,
   dispatchPushNotification,
+  dispatchWhatsAppMessage,
 } from '@/integrations/messaging/notificationChannelsAdapter';
 import { enqueueNotificationJob } from '@/jobs/queueManager';
 import {
@@ -91,10 +92,12 @@ export const notificationsService = {
         subject: notification.title,
         textBody: notification.body,
       });
-    } else if (
-      notification.channel === 'SMS' ||
-      notification.channel === 'WHATSAPP'
-    ) {
+    } else if (notification.channel === 'WHATSAPP') {
+      outcome = await dispatchWhatsAppMessage({
+        toPhone: user.phone,
+        textBody: `${notification.title}\n${notification.body}`,
+      });
+    } else if (notification.channel === 'SMS') {
       outcome = {
         delivered: false,
         failureReason: 'SMS_CHANNEL_DISABLED',

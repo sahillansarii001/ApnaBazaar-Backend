@@ -10,7 +10,10 @@ import {
   type RoleType,
 } from '@/constants/domainRules';
 import { geocodeAddress } from '@/integrations/maps/googleMapsAdapter';
-import { dispatchEmailNotification } from '@/integrations/messaging/notificationChannelsAdapter';
+import {
+  dispatchEmailNotification,
+  dispatchWhatsAppOtp,
+} from '@/integrations/messaging/notificationChannelsAdapter';
 import {
   issueAppAccessToken,
   syncUserWithSupabaseAuth,
@@ -211,23 +214,31 @@ export const authService = {
     ]);
 
     const greetingName = params.firstName?.trim() || 'Shopper';
-    const emailResult = await dispatchEmailNotification({
-      toEmail: normalizedEmail,
-      subject: 'Verify your Apna बाजार account (Email OTP)',
-      textBody: `Hi ${greetingName},\n\nYour Apna बाजार Email verification OTP is ${emailOtp}. It expires in 10 minutes.\n\nHar Zaroorat Ka Ek Bazaar.`,
-    });
+    const [whatsappResult, emailResult] = await Promise.all([
+      dispatchWhatsAppOtp({
+        toPhone: normalizedPhone,
+        otpCode: phoneOtp,
+        recipientName: greetingName,
+        validMinutes: 10,
+      }),
+      dispatchEmailNotification({
+        toEmail: normalizedEmail,
+        subject: 'Verify your Apna बाजार account (Email OTP)',
+        textBody: `Hi ${greetingName},\n\nYour Apna बाजार Email verification OTP is ${emailOtp}. It expires in 10 minutes.\n\nHar Zaroorat Ka Ek Bazaar.`,
+      }),
+    ]);
 
     const isNonProd = env.NODE_ENV !== 'production';
     return {
       phone: normalizedPhone,
       email: normalizedEmail,
       expiresInSeconds: 600,
+      whatsappDispatched: whatsappResult.delivered,
       emailDispatched: emailResult.delivered,
-      smsDispatched: false,
       ...(isNonProd
         ? {
             devOtpHints: {
-              phoneOtp,
+              ...(!whatsappResult.delivered ? { phoneOtp } : {}),
               ...(!emailResult.delivered ? { emailOtp } : {}),
             },
           }
@@ -634,16 +645,24 @@ export const authService = {
       expiresAt: new Date(Date.now() + 5 * 60 * 1000),
     });
 
-    const emailResult = await dispatchEmailNotification({
-      toEmail: user.email,
-      subject: 'Your Apna Bazaar Verification Code',
-      textBody: `Your Apna Bazaar verification code is ${numericOtp}. Valid for 5 minutes.`,
-    });
+    const [whatsappResult, emailResult] = await Promise.all([
+      dispatchWhatsAppOtp({
+        toPhone: normalizedPhone,
+        otpCode: numericOtp,
+        validMinutes: 5,
+      }),
+      dispatchEmailNotification({
+        toEmail: user.email,
+        subject: 'Your Apna Bazaar Verification Code',
+        textBody: `Your Apna Bazaar verification code is ${numericOtp}. Valid for 5 minutes.`,
+      }),
+    ]);
 
     return {
       phone: normalizedPhone,
       purpose: params.purpose,
       expiresInSeconds: 300,
+      whatsappDispatched: whatsappResult.delivered,
       emailDispatched: emailResult.delivered,
     };
   },

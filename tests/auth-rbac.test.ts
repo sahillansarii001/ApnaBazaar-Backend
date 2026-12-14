@@ -124,6 +124,8 @@ describe('Authentication, RBAC & Account Controls', () => {
       firstName: 'Priya',
     });
     expect(otpRequestRes.status).toBe(200);
+    expect(typeof otpRequestRes.body.data.whatsappDispatched).toBe('boolean');
+    expect(typeof otpRequestRes.body.data.emailDispatched).toBe('boolean');
     const { phoneOtp, emailOtp } = otpRequestRes.body.data.devOtpHints as {
       phoneOtp: string;
       emailOtp: string;

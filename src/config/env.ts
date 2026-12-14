@@ -45,6 +45,12 @@ const environmentSchema = z.object({
     .string()
     .optional()
     .default('Apna Bazaar <onboarding@resend.dev>'),
+  WHATSAPP_ACCESS_TOKEN: z.string().optional().default(''),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().optional().default(''),
+  WHATSAPP_API_VERSION: z.string().optional().default('v21.0'),
+  WHATSAPP_OTP_TEMPLATE_NAME: z.string().optional().default(''),
+  WHATSAPP_OTP_TEMPLATE_LANG: z.string().optional().default('en_US'),
+  WHATSAPP_OTP_TEMPLATE_INCLUDE_BUTTON: z.coerce.boolean().optional().default(false),
   PLATFORM_COMMISSION_RATE: z.coerce.number().min(0).max(0.5).default(0.04),
   DEFAULT_BUILDING_DELIVERY_FEE: z.coerce.number().min(0).default(15),
 });
@@ -78,5 +84,8 @@ export const integrationFlags = {
   ),
   googleMapsConfigured: Boolean(env.GOOGLE_MAPS_API_KEY),
   emailConfigured: Boolean(env.RESEND_API_KEY),
+  whatsappConfigured: Boolean(
+    env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID
+  ),
   redisConfigured: Boolean(env.REDIS_URL),
 } as const;
