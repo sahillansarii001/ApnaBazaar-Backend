@@ -1,0 +1,519 @@
+import {
+  DeliveryAssignmentModel,
+  DeliveryPackageModel,
+  DeliveryPartnerDocumentModel,
+  DeliveryPartnerModel,
+  DeliveryPayoutModel,
+  DeliveryStatusHistoryModel,
+  DeliveryStopModel,
+  OrderModel,
+  OrderStatusHistoryModel,
+  ShopModel,
+  ShopOrderModel,
+  VendorModel,
+  VendorSettlementModel,
+} from '@/models';
+import { notificationsService } from '@/modules/notifications/notifications.service';
+import { qrService } from '@/modules/qr/qr.service';
+import { emitSocketEvent } from '@/sockets/socketGateway';
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from '@/utils/errors';
+import { roundRupees } from '@/utils/money';
+
+export const deliveryService = {
+  async getWorkspaceSnapshot(partnerId: string) {
+    const partner = await DeliveryPartnerModel.findById(partnerId).lean();
+    if (!partner) throw new NotFoundError('Delivery partner profile not found');
+
+    const [myAssignments, openPoolAssignments, payouts] = await Promise.all([
+      DeliveryAssignmentModel.find({
+        partnerId: partner._id,
+        status: { $nin: ['REJECTED', 'CANCELLED'] },
+      })
+        .sort({ updatedAt: -1 })
+        .lean(),
+      partner.isOnline && partner.verificationStatus === 'APPROVED'
+        ? DeliveryAssignmentModel.find({
+            $or: [{ partnerId: null }, { partnerId: { $exists: false } }],
+            status: 'PENDING_ACCEPTANCE',
+          })
+            .sort({ createdAt: -1 })
+            .limit(10)
+            .lean()
+        : Promise.resolve([]),
+      DeliveryPayoutModel.find({ partnerId: partner._id })
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .lean(),
+    ]);
+
+    const allAssignments = [...myAssignments, ...openPoolAssignments];
+    const [stops, packages] = await Promise.all([
+      DeliveryStopModel.find({
+        assignmentId: { $in: allAssignments.map((a) => a._id) },
+      })
+        .sort({ stopOrder: 1 })
+        .lean(),
+      DeliveryPackageModel.find({
+        assignmentId: { $in: allAssignments.map((a) => a._id) },
+      }).lean(),
+    ]);
+
+    const mappedAssignments = allAssignments.map((assignment) => {
+      const assignmentStops = stops.filter(
+        (stop) => String(stop.assignmentId) === String(assignment._id)
+      );
+      const firstPickup = assignmentStops.find((s) => s.stopType === 'PICKUP');
+      const assignmentPackages = packages.filter(
+        (pkg) => String(pkg.assignmentId) === String(assignment._id)
+      );
+
+      const clientStatus: 'new' | 'active' | 'completed' =
+        assignment.status === 'DELIVERED'
+          ? 'completed'
+          : assignment.status === 'PENDING_ACCEPTANCE'
+            ? 'new'
+            : 'active';
+
+      return {
+        id: String(assignment._id),
+        orderId: String(assignment.orderId),
+        orderNumber: assignment.orderNumber,
+        tagLabel: assignment.tagLabel,
+        packageSummary: assignment.packageSummary,
+        estMinutes: assignment.estMinutes,
+        payoutAmount: assignment.payoutAmount,
+        totalDistanceKm: assignment.totalDistanceKm,
+        pickupShopName: firstPickup?.title ?? 'Local Kirana',
+        pickupAddressLine: firstPickup?.addressLine ?? 'Indiranagar',
+        pickupDistanceText: `${firstPickup?.distanceKm ?? 0.6} km left`,
+        dropTitle: assignment.dropTitle,
+        dropAddressLine: assignment.dropAddressLine,
+        dropCustomerName: assignment.dropCustomerName,
+        dropCustomerPhone: assignment.dropCustomerPhone,
+        dropNote: assignment.dropNote ?? '',
+        paymentLabel: assignment.paymentLabel,
+        status: clientStatus,
+        rawStatus: assignment.status,
+        stops: assignmentStops,
+        packages: assignmentPackages.map((pkg) => ({
+          id: String(pkg._id),
+          code: pkg.packageCode,
+          description: pkg.description,
+          verified: pkg.pickupVerified,
+          pickupVerified: pkg.pickupVerified,
+          handoverVerified: pkg.handoverVerified,
+        })),
+      };
+    });
+
+    return {
+      partner: {
+        id: String(partner._id),
+        partnerCode: partner.partnerCode,
+        zone: partner.zone,
+        isOnline: partner.isOnline,
+        verificationStatus: partner.verificationStatus,
+        rating: partner.rating,
+        todayDeliveries: partner.todayDeliveries,
+        todayEarnings: partner.todayEarnings,
+        completedOrders: partner.completedTrips,
+        availableBalance: partner.availableBalance,
+      },
+      assignments: mappedAssignments,
+      weeklyTrend: [
+        { day: 'M', heightPercent: 55, color: '#176B45' },
+        { day: 'T', heightPercent: 72, color: '#176B45' },
+        { day: 'W', heightPercent: 48, color: '#2E9D63' },
+        { day: 'T', heightPercent: 85, color: '#176B45' },
+        { day: 'F', heightPercent: 68, color: '#2E9D63' },
+        { day: 'S', heightPercent: 92, color: '#FF9F43' },
+        { day: 'S', heightPercent: 60, color: '#176B45' },
+      ],
+      payouts: payouts.map((entry) => ({
+        id: String(entry._id),
+        title: entry.title,
+        subtitle: entry.subtitle,
+        amount: entry.amount,
+      })),
+    };
+  },
+
+  async setDutyStatus(partnerId: string, isOnline: boolean) {
+    const partner = await DeliveryPartnerModel.findById(partnerId);
+    if (!partner) throw new NotFoundError('Partner profile not found');
+    if (isOnline && partner.verificationStatus !== 'APPROVED') {
+      throw new ForbiddenError(
+        'Delivery partner verification must be approved before going online'
+      );
+    }
+
+    partner.isOnline = isOnline;
+    partner.isAvailable = isOnline;
+    await partner.save();
+    return partner.toObject();
+  },
+
+  async updateLocation(params: {
+    partnerId: string;
+    latitude: number;
+    longitude: number;
+  }) {
+    const partner = await DeliveryPartnerModel.findByIdAndUpdate(
+      params.partnerId,
+      {
+        $set: {
+          currentLat: params.latitude,
+          currentLng: params.longitude,
+          lastLocationAt: new Date(),
+        },
+      },
+      { new: true }
+    ).lean();
+    if (!partner) throw new NotFoundError('Partner not found');
+
+    const activeAssignments = await DeliveryAssignmentModel.find({
+      partnerId: partner._id,
+      status: { $in: ['ACCEPTED', 'PICKED_UP', 'OUT_FOR_DELIVERY'] },
+    })
+      .select('orderId')
+      .lean();
+
+    for (const assignment of activeAssignments) {
+      emitSocketEvent(`order:${String(assignment.orderId)}`, 'delivery:location_updated', {
+        orderId: String(assignment.orderId),
+        latitude: params.latitude,
+        longitude: params.longitude,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    return partner;
+  },
+
+  async submitVerificationDocument(params: {
+    partnerId: string;
+    documentType: string;
+    referenceNumber: string;
+    privateAssetKey: string;
+  }) {
+    return DeliveryPartnerDocumentModel.create({
+      partnerId: params.partnerId,
+      documentType: params.documentType,
+      referenceNumber: params.referenceNumber,
+      privateAssetKey: params.privateAssetKey,
+      status: 'PENDING',
+    });
+  },
+
+  async acceptAssignment(params: {
+    assignmentId: string;
+    partnerId: string;
+    actorUserId: string;
+  }) {
+    const partner = await DeliveryPartnerModel.findById(params.partnerId).lean();
+    if (!partner || partner.verificationStatus !== 'APPROVED') {
+      throw new ForbiddenError('Verified delivery partner account required');
+    }
+
+    const activeCount = await DeliveryAssignmentModel.countDocuments({
+      partnerId: partner._id,
+      status: { $in: ['ACCEPTED', 'PICKED_UP', 'OUT_FOR_DELIVERY'] },
+    });
+    if (activeCount >= partner.maxActiveCapacity) {
+      throw new ConflictError('Active delivery capacity limit reached');
+    }
+
+    // Atomic claim prevents concurrent partners accepting the same task
+    const claimed = await DeliveryAssignmentModel.findOneAndUpdate(
+      {
+        _id: params.assignmentId,
+        status: 'PENDING_ACCEPTANCE',
+        $or: [
+          { partnerId: partner._id },
+          { partnerId: null },
+          { partnerId: { $exists: false } },
+        ],
+      },
+      {
+        $set: {
+          partnerId: partner._id,
+          status: 'ACCEPTED',
+          tagLabel: 'Heading to Shop',
+          acceptedAt: new Date(),
+        },
+      },
+      { new: true }
+    );
+
+    if (!claimed) {
+      throw new ConflictError(
+        'Delivery assignment is no longer available or already claimed by another partner'
+      );
+    }
+
+    await DeliveryStatusHistoryModel.create({
+      assignmentId: claimed._id,
+      status: 'ACCEPTED',
+      actorUserId: params.actorUserId,
+    });
+
+    await ShopOrderModel.updateMany(
+      { orderId: claimed.orderId },
+      { $set: { status: 'ASSIGNED_FOR_DELIVERY' } }
+    );
+    await OrderModel.findByIdAndUpdate(claimed.orderId, {
+      $set: { overallStatus: 'ASSIGNED_FOR_DELIVERY' },
+    });
+
+    emitSocketEvent(`order:${String(claimed.orderId)}`, 'delivery:assigned', {
+      assignmentId: String(claimed._id),
+      partnerId: String(partner._id),
+      status: 'ACCEPTED',
+    });
+
+    return claimed.toObject();
+  },
+
+  async rejectAssignment(params: {
+    assignmentId: string;
+    partnerId: string;
+    actorUserId: string;
+  }) {
+    const updated = await DeliveryAssignmentModel.findOneAndUpdate(
+      {
+        _id: params.assignmentId,
+        partnerId: params.partnerId,
+        status: 'PENDING_ACCEPTANCE',
+      },
+      { $unset: { partnerId: '' } },
+      { new: true }
+    ).lean();
+
+    if (!updated) {
+      throw new NotFoundError('Pending assignment for partner not found');
+    }
+
+    await DeliveryStatusHistoryModel.create({
+      assignmentId: updated._id,
+      status: 'REJECTED',
+      actorUserId: params.actorUserId,
+      note: 'Returned to dispatch pool',
+    });
+
+    return updated;
+  },
+
+  async startOutForDelivery(params: {
+    assignmentId: string;
+    partnerId: string;
+    actorUserId: string;
+  }) {
+    const assignment = await DeliveryAssignmentModel.findOne({
+      _id: params.assignmentId,
+      partnerId: params.partnerId,
+    });
+    if (!assignment) throw new NotFoundError('Assignment not found');
+
+    const unpicked = await DeliveryPackageModel.exists({
+      assignmentId: assignment._id,
+      pickupVerified: false,
+    });
+    if (unpicked) {
+      throw new BadRequestError(
+        'All package QR codes must be verified at shop pickup before marking out for delivery'
+      );
+    }
+
+    assignment.status = 'OUT_FOR_DELIVERY';
+    assignment.tagLabel = 'Out for Delivery';
+    await assignment.save();
+
+    await Promise.all([
+      DeliveryStatusHistoryModel.create({
+        assignmentId: assignment._id,
+        status: 'OUT_FOR_DELIVERY',
+        actorUserId: params.actorUserId,
+      }),
+      ShopOrderModel.updateMany(
+        { orderId: assignment.orderId },
+        { $set: { status: 'OUT_FOR_DELIVERY' } }
+      ),
+      OrderModel.findByIdAndUpdate(assignment.orderId, {
+        $set: { overallStatus: 'OUT_FOR_DELIVERY' },
+      }),
+      OrderStatusHistoryModel.create({
+        orderId: assignment.orderId,
+        toStatus: 'OUT_FOR_DELIVERY',
+        changedByUserId: params.actorUserId,
+      }),
+    ]);
+
+    emitSocketEvent(`order:${String(assignment.orderId)}`, 'order:status_updated', {
+      orderId: String(assignment.orderId),
+      status: 'OUT_FOR_DELIVERY',
+    });
+
+    return assignment.toObject();
+  },
+
+  async completeDelivery(params: {
+    assignmentId: string;
+    partnerId: string;
+    actorUserId: string;
+    handoverQrToken?: string;
+    latitude?: number;
+    longitude?: number;
+  }) {
+    const assignment = await DeliveryAssignmentModel.findOne({
+      _id: params.assignmentId,
+      partnerId: params.partnerId,
+    });
+    if (!assignment) throw new NotFoundError('Assignment not found');
+
+    if (params.handoverQrToken) {
+      await qrService.verifyScannedQrToken({
+        rawToken: params.handoverQrToken,
+        purpose: 'HANDOVER',
+        scannerUserId: params.actorUserId,
+        scannerRole: 'DELIVERY_PARTNER',
+        deliveryPartnerId: params.partnerId,
+        latitude: params.latitude,
+        longitude: params.longitude,
+      });
+    }
+
+    const packages = await DeliveryPackageModel.find({
+      assignmentId: assignment._id,
+    }).lean();
+
+    if (packages.some((pkg) => !pkg.pickupVerified)) {
+      throw new BadRequestError(
+        'Cannot complete delivery before all pickup QR scans are verified'
+      );
+    }
+    if (packages.some((pkg) => !pkg.handoverVerified)) {
+      throw new BadRequestError(
+        'Customer handover QR verification is required before completing delivery'
+      );
+    }
+
+    assignment.status = 'DELIVERED';
+    assignment.completedAt = new Date();
+    await assignment.save();
+
+    await DeliveryStatusHistoryModel.create({
+      assignmentId: assignment._id,
+      status: 'DELIVERED',
+      actorUserId: params.actorUserId,
+      latitude: params.latitude,
+      longitude: params.longitude,
+      note: 'Verified handover completed',
+    });
+
+    await ShopOrderModel.updateMany(
+      { orderId: assignment.orderId },
+      { $set: { status: 'DELIVERED' } }
+    );
+
+    const order = await OrderModel.findByIdAndUpdate(
+      assignment.orderId,
+      { $set: { overallStatus: 'DELIVERED', paymentStatus: 'CAPTURED' } },
+      { new: true }
+    )
+      .populate('customerId')
+      .lean();
+
+    await OrderStatusHistoryModel.create({
+      orderId: assignment.orderId,
+      toStatus: 'DELIVERED',
+      changedByUserId: params.actorUserId,
+    });
+
+    // Credit partner earnings ledger
+    const partner = await DeliveryPartnerModel.findByIdAndUpdate(
+      params.partnerId,
+      {
+        $inc: {
+          todayDeliveries: 1,
+          completedTrips: 1,
+          todayEarnings: assignment.payoutAmount,
+          availableBalance: assignment.payoutAmount,
+        },
+      },
+      { new: true }
+    ).lean();
+
+    await DeliveryPayoutModel.create({
+      partnerId: params.partnerId,
+      assignmentId: assignment._id,
+      entryType: 'CREDIT',
+      title: `Order ${assignment.orderNumber} • Delivered`,
+      subtitle: `${assignment.totalDistanceKm} km • Verified handover`,
+      amount: assignment.payoutAmount,
+      bankAccountMasked: partner?.bankAccountMasked ?? 'SBI ••7104',
+      status: 'PENDING',
+    });
+
+    // Release vendor pending settlement into available balance
+    const shopOrders = await ShopOrderModel.find({ orderId: assignment.orderId }).lean();
+    for (const shopOrder of shopOrders) {
+      const shop = await ShopModel.findById(shopOrder.shopId).lean();
+      if (shop) {
+        await VendorModel.findByIdAndUpdate(shop.vendorId, {
+          $inc: {
+            pendingSettlement: -Math.min(shopOrder.netShopAmount, shopOrder.netShopAmount),
+            availableBalance: roundRupees(shopOrder.netShopAmount),
+          },
+        });
+        await VendorSettlementModel.updateMany(
+          { shopOrderId: shopOrder._id, status: 'PENDING' },
+          { $set: { status: 'SETTLED', settledAt: new Date() } }
+        );
+      }
+    }
+
+    const customer = order?.customerId as unknown as { userId?: unknown } | undefined;
+    if (customer?.userId) {
+      await notificationsService.createAndQueue({
+        userId: String(customer.userId),
+        title: `Delivered: ${assignment.orderNumber}`,
+        body: 'Your groceries have been delivered. Rate your local kirana shop in Orders!',
+        category: 'DELIVERED',
+      });
+    }
+
+    emitSocketEvent(`order:${String(assignment.orderId)}`, 'order:status_updated', {
+      orderId: String(assignment.orderId),
+      status: 'DELIVERED',
+    });
+
+    return assignment.toObject();
+  },
+
+  async requestPartnerPayout(partnerId: string) {
+    const partner = await DeliveryPartnerModel.findOneAndUpdate(
+      { _id: partnerId, availableBalance: { $gt: 0 } },
+      { $set: { availableBalance: 0 } },
+      { new: false }
+    ).lean();
+
+    if (!partner || partner.availableBalance <= 0) {
+      throw new BadRequestError('No available partner balance to withdraw');
+    }
+
+    return DeliveryPayoutModel.create({
+      partnerId: partner._id,
+      entryType: 'PAYOUT',
+      title: `Bank Payout • ${partner.bankAccountMasked}`,
+      subtitle: 'Requested • Pending bank transfer',
+      amount: -partner.availableBalance,
+      bankAccountMasked: partner.bankAccountMasked,
+      status: 'PROCESSING',
+    });
+  },
+};
