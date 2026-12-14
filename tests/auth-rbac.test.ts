@@ -217,4 +217,120 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(addHotelAddress.body.data.label).toBe('Hotel');
     expect(addHotelAddress.body.data.isDefault).toBe(true);
   });
+
+  it('completes vendor dual-OTP signup with shop name, structured address, map link, and optional shop image', async () => {
+    const otpRequestRes = await request(app).post('/api/v1/auth/register/otp/request').send({
+      phone: '9845778899',
+      email: 'kiran.mart@apnabazaar.local',
+      firstName: 'Kiran',
+    });
+    expect(otpRequestRes.status).toBe(200);
+    const { phoneOtp, emailOtp } = otpRequestRes.body.data.devOtpHints as {
+      phoneOtp: string;
+      emailOtp: string;
+    };
+
+    const verifiedRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
+      phone: '9845778899',
+      email: 'kiran.mart@apnabazaar.local',
+      phoneOtp,
+      emailOtp,
+    });
+    expect(verifiedRes.status).toBe(200);
+    const verificationToken = verifiedRes.body.data.registrationVerificationToken as string;
+
+    const samplePngDataUri =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+    const vendorRegRes = await request(app).post('/api/v1/auth/register').send({
+      firstName: 'Kiran',
+      lastName: 'Desai',
+      shopName: 'Kiran Fresh Mart',
+      phone: '9845778899',
+      email: 'kiran.mart@apnabazaar.local',
+      password: 'Password123!',
+      confirmPassword: 'Password123!',
+      role: 'vendor',
+      registrationVerificationToken: verificationToken,
+      address: {
+        label: 'Shop',
+        flatNumber: 'Shop 7, Ground Floor',
+        buildingName: 'Lakshmi Arcade',
+        street: '12th Main Road',
+        area: 'Indiranagar',
+        city: 'Bengaluru',
+        state: 'Karnataka',
+        pinCode: '560038',
+      },
+      mapLink: 'https://www.google.com/maps/search/?api=1&query=12.9784,77.6408',
+      shopImage: samplePngDataUri,
+    });
+
+    expect(vendorRegRes.status).toBe(201);
+    expect(vendorRegRes.body.data.role).toBe('vendor');
+    expect(vendorRegRes.body.data.fullName).toBe('Kiran Desai');
+    expect(vendorRegRes.body.data.buildingName).toContain('Lakshmi Arcade');
+  });
+
+  it('completes delivery partner DigiLocker Aadhaar KYC then dual WhatsApp/Email OTP signup', async () => {
+    const initiateRes = await request(app).post('/api/v1/auth/digilocker/initiate').send({
+      applicantName: 'Rohan Sharma',
+    });
+    expect(initiateRes.status).toBe(200);
+    expect(initiateRes.body.data.mode).toBe('dev-sandbox');
+    const sessionId = initiateRes.body.data.sessionId as string;
+
+    const badAadhaarRes = await request(app).post('/api/v1/auth/digilocker/sandbox-verify').send({
+      sessionId,
+      aadhaarNumber: '012345678901',
+      otp: '123456',
+    });
+    expect(badAadhaarRes.status).toBe(400);
+
+    const verifiedDigiRes = await request(app)
+      .post('/api/v1/auth/digilocker/sandbox-verify')
+      .send({
+        sessionId,
+        aadhaarNumber: '234567890123',
+        otp: '123456',
+      });
+    expect(verifiedDigiRes.status).toBe(200);
+    expect(verifiedDigiRes.body.data.maskedAadhaar).toBe('XXXX-XXXX-0123');
+    const digiToken = verifiedDigiRes.body.data.digiLockerVerificationToken as string;
+
+    const otpReqRes = await request(app).post('/api/v1/auth/register/otp/request').send({
+      phone: '9845667788',
+      email: 'rohan.rider@apnabazaar.local',
+      firstName: 'Rohan',
+    });
+    expect(otpReqRes.status).toBe(200);
+    const { phoneOtp, emailOtp } = otpReqRes.body.data.devOtpHints as {
+      phoneOtp: string;
+      emailOtp: string;
+    };
+
+    const otpVerifyRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
+      phone: '9845667788',
+      email: 'rohan.rider@apnabazaar.local',
+      phoneOtp,
+      emailOtp,
+    });
+    expect(otpVerifyRes.status).toBe(200);
+    const regOtpToken = otpVerifyRes.body.data.registrationVerificationToken as string;
+
+    const riderRegRes = await request(app).post('/api/v1/auth/register').send({
+      firstName: 'Rohan',
+      lastName: 'Sharma',
+      phone: '9845667788',
+      email: 'rohan.rider@apnabazaar.local',
+      password: 'Password123!',
+      confirmPassword: 'Password123!',
+      role: 'delivery',
+      digiLockerVerificationToken: digiToken,
+      registrationVerificationToken: regOtpToken,
+    });
+    expect(riderRegRes.status).toBe(201);
+    expect(riderRegRes.body.data.role).toBe('delivery');
+    expect(riderRegRes.body.data.fullName).toBe('Rohan Sharma');
+  });
 });

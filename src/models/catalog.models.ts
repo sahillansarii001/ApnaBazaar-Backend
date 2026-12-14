@@ -11,9 +11,11 @@ export interface ShopDocumentEntity extends Document {
   addressLine: string;
   area: string;
   city: string;
+  state?: string;
   pinCode: string;
   latitude: number;
   longitude: number;
+  mapLink?: string;
   serviceRadiusKm: number;
   rating: number;
   reviewsCount: number;
@@ -37,9 +39,11 @@ const shopSchema = new Schema<ShopDocumentEntity>(
     addressLine: { type: String, required: true },
     area: { type: String, required: true },
     city: { type: String, default: 'Bengaluru' },
+    state: { type: String, default: 'Karnataka' },
     pinCode: { type: String, default: '560038' },
     latitude: { type: Number, default: 12.9784 },
     longitude: { type: Number, default: 77.6408 },
+    mapLink: { type: String, trim: true },
     serviceRadiusKm: { type: Number, default: 5 },
     rating: { type: Number, default: 4.8 },
     reviewsCount: { type: Number, default: 0 },

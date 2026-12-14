@@ -73,13 +73,13 @@ export function createApp() {
   app.use(compression());
   app.use(
     express.json({
-      limit: '2mb',
+      limit: '6mb',
       verify: (req, _res, buffer) => {
         (req as Request & { rawBody?: string }).rawBody = buffer.toString('utf8');
       },
     })
   );
-  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '6mb' }));
 
   if (env.NODE_ENV !== 'test') {
     app.use(pinoHttp({ logger }));

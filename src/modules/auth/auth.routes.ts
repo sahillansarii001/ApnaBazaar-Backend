@@ -1,5 +1,11 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
+import {
+  completeDigiLockerOAuthCallback,
+  completeDigiLockerSandboxVerification,
+  getDigiLockerSessionStatus,
+  initiateDigiLockerVerification,
+} from '@/integrations/digilocker/digilockerAdapter';
 import { authenticate, getPrincipal } from '@/middleware/authMiddleware';
 import { authRateLimiter } from '@/middleware/rateLimitMiddleware';
 import { validateBody } from '@/middleware/validateMiddleware';
@@ -34,6 +40,18 @@ const registerSchema = z
     role: z.enum(['customer', 'vendor', 'delivery', 'building-admin']).default('customer'),
     registrationVerificationToken: z.string().min(10).optional(),
     address: signupAddressSchema.optional(),
+    shopName: z.string().trim().min(2).max(160).optional(),
+    mapLink: z
+      .string()
+      .trim()
+      .max(500)
+      .refine(
+        (value) => !value || /^https?:\/\//i.test(value),
+        'Enter a valid HTTP/HTTPS map link'
+      )
+      .optional(),
+    shopImage: z.string().max(5_000_000).optional(),
+    digiLockerVerificationToken: z.string().min(10).optional(),
     buildingName: z.string().trim().max(160).optional(),
     flatNumber: z.string().trim().max(40).optional(),
   })
@@ -57,6 +75,22 @@ const signupOtpVerifySchema = z.object({
   email: z.string().trim().email(),
   phoneOtp: z.string().trim().length(6),
   emailOtp: z.string().trim().length(6),
+});
+
+const digiLockerInitiateSchema = z.object({
+  applicantName: z.string().trim().min(2).max(120),
+});
+
+const digiLockerSandboxVerifySchema = z.object({
+  sessionId: z.string().trim().min(8),
+  aadhaarNumber: z
+    .string()
+    .trim()
+    .refine(
+      (value) => /^[2-9]\d{11}$/.test(value.replace(/\D/g, '')),
+      'Enter a valid 12-digit Aadhaar number'
+    ),
+  otp: z.string().trim().length(6),
 });
 
 const loginSchema = z.object({
@@ -106,6 +140,52 @@ authRouter.post(
     const body = req.body as z.infer<typeof signupOtpVerifySchema>;
     const result = await authService.verifySignupOtps(body);
     sendSuccess(res, result, 'Phone and email verified successfully');
+  })
+);
+
+authRouter.post(
+  '/digilocker/initiate',
+  authRateLimiter,
+  validateBody(digiLockerInitiateSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = req.body as z.infer<typeof digiLockerInitiateSchema>;
+    const result = await initiateDigiLockerVerification(body);
+    sendSuccess(res, result, 'DigiLocker Aadhaar verification initiated');
+  })
+);
+
+authRouter.post(
+  '/digilocker/sandbox-verify',
+  authRateLimiter,
+  validateBody(digiLockerSandboxVerifySchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = req.body as z.infer<typeof digiLockerSandboxVerifySchema>;
+    const result = await completeDigiLockerSandboxVerification(body);
+    sendSuccess(res, result, 'Aadhaar verified via DigiLocker sandbox');
+  })
+);
+
+authRouter.get(
+  '/digilocker/status/:sessionId',
+  asyncHandler(async (req: Request, res: Response) => {
+    const result = await getDigiLockerSessionStatus(String(req.params.sessionId));
+    sendSuccess(res, result, 'DigiLocker session status fetched');
+  })
+);
+
+authRouter.get(
+  '/digilocker/callback',
+  asyncHandler(async (req: Request, res: Response) => {
+    const outcome = await completeDigiLockerOAuthCallback({
+      code: typeof req.query.code === 'string' ? req.query.code : undefined,
+      state: typeof req.query.state === 'string' ? req.query.state : undefined,
+    });
+    res
+      .status(200)
+      .type('html')
+      .send(
+        `<!doctype html><html><body style="font-family:sans-serif;padding:24px;text-align:center;"><h2>DigiLocker Aadhaar Verified</h2><p>Masked Aadhaar: ${outcome.maskedAadhaar}</p><p>You may return to the Apna बाजार app to complete OTP verification.</p></body></html>`
+      );
   })
 );
 

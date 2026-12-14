@@ -30,6 +30,24 @@ export const openApiSpec = {
         summary: 'Verify both phone and email OTPs and return a signed registration verification token',
       },
     },
+    '/auth/digilocker/initiate': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Initiate DigiLocker OAuth2 PKCE or dev sandbox Aadhaar eKYC verification session',
+      },
+    },
+    '/auth/digilocker/sandbox-verify': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Verify Aadhaar via non-production DigiLocker sandbox OTP and issue signed masked token',
+      },
+    },
+    '/auth/digilocker/status/{sessionId}': {
+      get: {
+        tags: ['Auth'],
+        summary: 'Poll DigiLocker verification session status and claim verified Aadhaar token',
+      },
+    },
     '/auth/register': {
       post: {
         tags: ['Auth'],

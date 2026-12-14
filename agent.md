@@ -134,6 +134,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 
 ### External Service Adapters (`src/integrations/`)
 - `src/integrations/cloudinary/cloudinaryAdapter.ts`: Cloudinary signed uploader handling public assets vs. authenticated private KYC documents.
+- `src/integrations/digilocker/digilockerAdapter.ts`: MeriPehchaan / DigiLocker OAuth2 PKCE + eAadhaar XML verification adapter (`initiateDigiLockerVerification`, `completeDigiLockerOAuthCallback`, non-production `completeDigiLockerSandboxVerification`, `getDigiLockerSessionStatus`) storing masked Aadhaar (`XXXX-XXXX-####`) and issuing signed eKYC tokens.
 - `src/integrations/maps/googleMapsAdapter.ts`: Google Maps forward/reverse geocoding (`reverseGeocodeCoordinates` returning structured street, area, city, state, PIN code) and Indian PIN code lookup (`lookupIndianPinCode` via India Post API, Google Maps, and fallback directory), plus distance computation.
 - `src/integrations/messaging/notificationChannelsAdapter.ts`: Multi-channel notification dispatcher bridging Firebase FCM push, Resend transactional email (`dispatchEmailNotification`), and Meta WhatsApp Business Cloud API (`dispatchWhatsAppOtp`, `dispatchWhatsAppMessage`).
 - `src/integrations/razorpay/razorpayAdapter.ts`: Razorpay order creation, HMAC signature verification, webhook verification, refunds, and sandbox authorization helper.
@@ -141,7 +142,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 
 ### MongoDB Models & Development Seed (`src/models/`, `src/seeds/`)
 - `src/models/building.models.ts`: Building, floor, flat, resident membership, gate slot, and society announcement Mongoose schemas.
-- `src/models/catalog.models.ts`: Shop, hours, KYC documents, category, product, pack option, images, inventory ledger, wishlist, and recently-viewed schemas.
+- `src/models/catalog.models.ts`: Shop (`addressLine`, `area`, `city`, `state`, `pinCode`, `mapLink`, `coverUrl`), hours, KYC documents, category, product, pack option, images, inventory ledger, wishlist, and recently-viewed schemas.
 - `src/models/commerce.models.ts`: Cart, cart items, group campaign, discount tiers, participants, parent order, shop order, items, status history, payment, allocations, webhook log, refund, settlement, and coupons.
 - `src/models/deliveryQr.models.ts`: Delivery assignment, route stops, sealed package, cryptographic QR token, scan audit history, status timeline, and payout ledger schemas.
 - `src/models/identity.models.ts`: User, role assignment, profile, customer, address, vendor, delivery partner, partner docs, building admin, super admin, and audit log schemas.
@@ -154,8 +155,8 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/modules/admin/admin.service.ts`: Platform aggregation queries, customer lock/unlock logic, and KYC review transactions with audit logs.
 - `src/modules/analytics/analytics.routes.ts`: Revenue, GMV chart, group-buy adoption ratio, and top shop analytics routes.
 - `src/modules/announcements/announcements.routes.ts`: Society notice creation, update, deletion, and resident broadcast listing routes.
-- `src/modules/auth/auth.routes.ts`: Auth HTTP endpoints (`/register`, `/register/otp/request`, `/register/otp/verify`, `/login`, `/otp/*`, `/me`, `/logout`).
-- `src/modules/auth/auth.service.ts`: Password hashing, dual WhatsApp + Email signup OTP generation/verification with signed `SIGNUP_VERIFIED` tokens, first/last name & optional/labeled address onboarding, email/phone identifier lookup, server role resolution, and JWT session issuance.
+- `src/modules/auth/auth.routes.ts`: Auth HTTP endpoints (`/register`, `/register/otp/request`, `/register/otp/verify`, `/digilocker/*`, `/login`, `/otp/*`, `/me`, `/logout`).
+- `src/modules/auth/auth.service.ts`: Password hashing, dual WhatsApp + Email signup OTP generation/verification with signed `SIGNUP_VERIFIED` tokens, DigiLocker Aadhaar eKYC linking (`DeliveryPartnerDocument`), first/last name & optional/labeled address onboarding, email/phone identifier lookup, server role resolution, and JWT session issuance.
 - `src/modules/buildings/buildings.routes.ts`: Building profile, dashboard, floors, flats, delivery slots, and floor overview HTTP endpoints.
 - `src/modules/buildings/buildings.service.ts`: Building administration service enforcing flat capacity limits and privacy-safe floor delivery aggregation.
 - `src/modules/cart/cart.routes.ts`: Cart retrieval, item mutation, coupon validation, and shop grouping routes.

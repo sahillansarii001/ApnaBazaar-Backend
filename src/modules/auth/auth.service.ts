@@ -2,13 +2,15 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { Schema, model, models, type Document, type Types } from 'mongoose';
-import { env } from '@/config/env';
+import { env, integrationFlags } from '@/config/env';
 import {
   CLIENT_SLUG_TO_ROLE_ENUM,
   ROLE_ENUM_TO_CLIENT_SLUG,
   type ClientRoleSlug,
   type RoleType,
 } from '@/constants/domainRules';
+import { uploadAssetBuffer } from '@/integrations/cloudinary/cloudinaryAdapter';
+import { verifyDigiLockerAadhaarToken } from '@/integrations/digilocker/digilockerAdapter';
 import { geocodeAddress } from '@/integrations/maps/googleMapsAdapter';
 import {
   dispatchEmailNotification,
@@ -24,6 +26,7 @@ import {
   BuildingAdminModel,
   BuildingModel,
   CustomerModel,
+  DeliveryPartnerDocumentModel,
   DeliveryPartnerModel,
   ShopModel,
   UserModel,
@@ -103,6 +106,66 @@ export interface SignupAddressInput {
 
 function hashOtpCode(code: string, target: string): string {
   return crypto.createHash('sha256').update(`${target.trim().toLowerCase()}:${code}`).digest('hex');
+}
+
+function extractCoordinatesFromMapUrl(
+  mapLink?: string
+): { latitude: number; longitude: number } | null {
+  if (!mapLink) return null;
+  const decoded = decodeURIComponent(mapLink);
+  const coordMatch = decoded.match(
+    /(?:@|[?&](?:q|query|ll)=|!3d)(-?\d{1,2}\.\d+)(?:,|!4d)(-?\d{1,3}\.\d+)/
+  );
+  if (!coordMatch) return null;
+  const latitude = Number(coordMatch[1]);
+  const longitude = Number(coordMatch[2]);
+  if (
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180
+  ) {
+    return { latitude, longitude };
+  }
+  return null;
+}
+
+async function resolveOptionalShopImageUrl(
+  rawShopImage: string | undefined,
+  shopCode: string
+): Promise<string | undefined> {
+  const trimmed = rawShopImage?.trim();
+  if (!trimmed) return undefined;
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+
+  const dataUrlMatch = trimmed.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i);
+  if (!dataUrlMatch) {
+    return undefined;
+  }
+
+  const mimeType = dataUrlMatch[1].toLowerCase();
+  const base64Payload = dataUrlMatch[2];
+  const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+  const buffer = Buffer.from(base64Payload, 'base64');
+
+  if (integrationFlags.cloudinaryConfigured && env.NODE_ENV !== 'test') {
+    const uploaded = await uploadAssetBuffer({
+      buffer,
+      folder: 'shops',
+      isPrivate: false,
+      originalFilename: `${shopCode.toLowerCase()}.${ext}`,
+    });
+    if (uploaded.publicUrl) {
+      return uploaded.publicUrl;
+    }
+  }
+
+  return trimmed;
 }
 
 async function buildHydratedSessionPayload(
@@ -339,6 +402,10 @@ export const authService = {
     role: 'customer' | 'vendor' | 'delivery' | 'building-admin';
     registrationVerificationToken?: string;
     address?: SignupAddressInput;
+    shopName?: string;
+    mapLink?: string;
+    shopImage?: string;
+    digiLockerVerificationToken?: string;
     buildingName?: string;
     flatNumber?: string;
   }): Promise<ClientUserSessionPayload> {
@@ -496,23 +563,72 @@ export const authService = {
         ownerName: resolvedFullName,
         approvalStatus: 'PENDING',
       });
+
+      const shopCode = `APP-VND-${Math.floor(1000 + Math.random() * 8999)}`;
+      const addr = params.address;
+      const resolvedShopName =
+        params.shopName?.trim() ||
+        params.buildingName?.trim() ||
+        `${resolvedFullName} Grocery`;
+      const formattedAddressLine = addr
+        ? [addr.flatNumber, addr.buildingName, addr.street].filter(Boolean).join(', ')
+        : 'Bengaluru';
+      const resolvedArea = addr?.area?.trim() || 'Indiranagar';
+      const resolvedCity = addr?.city?.trim() || 'Bengaluru';
+      const resolvedState = addr?.state?.trim() || 'Karnataka';
+      const resolvedPinCode = addr?.pinCode?.trim() || '560038';
+      const mapCoords = extractCoordinatesFromMapUrl(params.mapLink);
+
+      let latitude = addr?.latitude ?? mapCoords?.latitude;
+      let longitude = addr?.longitude ?? mapCoords?.longitude;
+      if ((latitude === undefined || longitude === undefined) && addr) {
+        const geo = await geocodeAddress(
+          `${addr.street}, ${resolvedArea}, ${resolvedCity} ${resolvedPinCode}`
+        );
+        latitude = geo.latitude;
+        longitude = geo.longitude;
+      }
+
+      const coverUrl = await resolveOptionalShopImageUrl(params.shopImage, shopCode);
+
       await ShopModel.create({
         vendorId: vendor._id,
-        code: `APP-VND-${Math.floor(1000 + Math.random() * 8999)}`,
-        name: params.buildingName?.trim() || `${resolvedFullName} Grocery`,
-        addressLine: 'Bengaluru',
-        area: 'Indiranagar',
+        code: shopCode,
+        name: resolvedShopName,
+        addressLine: formattedAddressLine,
+        area: resolvedArea,
+        city: resolvedCity,
+        state: resolvedState,
+        pinCode: resolvedPinCode,
+        ...(latitude !== undefined ? { latitude } : {}),
+        ...(longitude !== undefined ? { longitude } : {}),
+        ...(params.mapLink?.trim() ? { mapLink: params.mapLink.trim() } : {}),
+        ...(coverUrl ? { coverUrl } : {}),
         approvalStatus: 'PENDING',
         isOpen: false,
       });
     } else if (mappedRole === 'DELIVERY_PARTNER') {
-      await DeliveryPartnerModel.create({
+      const verifiedAadhaar = params.digiLockerVerificationToken
+        ? verifyDigiLockerAadhaarToken(params.digiLockerVerificationToken)
+        : null;
+
+      const partner = await DeliveryPartnerModel.create({
         userId: user._id,
         partnerCode: `DEL-${Math.floor(500 + Math.random() * 499)}`,
         zone: params.buildingName?.trim() || 'Indiranagar Zone',
         verificationStatus: 'PENDING',
         isOnline: false,
       });
+
+      if (verifiedAadhaar) {
+        await DeliveryPartnerDocumentModel.create({
+          partnerId: partner._id,
+          documentType: 'Aadhaar (DigiLocker eKYC)',
+          referenceNumber: verifiedAadhaar.maskedAadhaar,
+          privateAssetKey: `digilocker://${verifiedAadhaar.digiLockerRefId}`,
+          status: 'APPROVED',
+        });
+      }
     } else if (mappedRole === 'BUILDING_ADMIN') {
       const newBuilding = await BuildingModel.create({
         code: `BLD-${Math.floor(1000 + Math.random() * 8999)}`,

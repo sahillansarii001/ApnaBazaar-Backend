@@ -51,6 +51,13 @@ const environmentSchema = z.object({
   WHATSAPP_OTP_TEMPLATE_NAME: z.string().optional().default(''),
   WHATSAPP_OTP_TEMPLATE_LANG: z.string().optional().default('en_US'),
   WHATSAPP_OTP_TEMPLATE_INCLUDE_BUTTON: z.coerce.boolean().optional().default(false),
+  DIGILOCKER_CLIENT_ID: z.string().optional().default(''),
+  DIGILOCKER_CLIENT_SECRET: z.string().optional().default(''),
+  DIGILOCKER_REDIRECT_URI: z.string().optional().default(''),
+  DIGILOCKER_BASE_URL: z
+    .string()
+    .optional()
+    .default('https://digilocker.meripehchaan.gov.in'),
   PLATFORM_COMMISSION_RATE: z.coerce.number().min(0).max(0.5).default(0.04),
   DEFAULT_BUILDING_DELIVERY_FEE: z.coerce.number().min(0).default(15),
 });
@@ -86,6 +93,9 @@ export const integrationFlags = {
   emailConfigured: Boolean(env.RESEND_API_KEY),
   whatsappConfigured: Boolean(
     env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID
+  ),
+  digiLockerConfigured: Boolean(
+    env.DIGILOCKER_CLIENT_ID && env.DIGILOCKER_CLIENT_SECRET
   ),
   redisConfigured: Boolean(env.REDIS_URL),
 } as const;
