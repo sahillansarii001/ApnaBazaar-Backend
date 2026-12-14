@@ -51,6 +51,7 @@ const environmentSchema = z.object({
   WHATSAPP_OTP_TEMPLATE_NAME: z.string().optional().default(''),
   WHATSAPP_OTP_TEMPLATE_LANG: z.string().optional().default('en_US'),
   WHATSAPP_OTP_TEMPLATE_INCLUDE_BUTTON: z.coerce.boolean().optional().default(false),
+  REQUIRE_PHONE_SIGNUP_OTP: z.coerce.boolean().optional().default(false),
   DIGILOCKER_CLIENT_ID: z.string().optional().default(''),
   DIGILOCKER_CLIENT_SECRET: z.string().optional().default(''),
   DIGILOCKER_REDIRECT_URI: z.string().optional().default(''),

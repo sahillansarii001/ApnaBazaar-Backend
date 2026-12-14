@@ -117,37 +117,38 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(buildingByPhone.body.data.role).toBe('building-admin');
   });
 
-  it('completes customer dual-OTP signup verification, password confirmation, and optional vs labeled address storage', async () => {
+  it('completes customer email-OTP signup verification, password confirmation, and optional vs labeled address storage', async () => {
     const otpRequestRes = await request(app).post('/api/v1/auth/register/otp/request').send({
       phone: '9845990011',
       email: 'priya.nair@apnabazaar.local',
       firstName: 'Priya',
     });
     expect(otpRequestRes.status).toBe(200);
-    expect(typeof otpRequestRes.body.data.whatsappDispatched).toBe('boolean');
+    expect(otpRequestRes.body.data.phoneVerificationRequired).toBe(false);
+    expect(otpRequestRes.body.data.whatsappDispatched).toBe(false);
     expect(typeof otpRequestRes.body.data.emailDispatched).toBe('boolean');
     const { phoneOtp, emailOtp } = otpRequestRes.body.data.devOtpHints as {
-      phoneOtp: string;
+      phoneOtp?: string;
       emailOtp: string;
     };
-    expect(phoneOtp).toHaveLength(6);
+    expect(phoneOtp).toBeUndefined();
     expect(emailOtp).toHaveLength(6);
 
     const wrongOtpRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
       phone: '9845990011',
       email: 'priya.nair@apnabazaar.local',
-      phoneOtp: '000000',
-      emailOtp,
+      emailOtp: '000000',
     });
     expect(wrongOtpRes.status).toBe(401);
 
     const verifiedRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
       phone: '9845990011',
       email: 'priya.nair@apnabazaar.local',
-      phoneOtp,
       emailOtp,
     });
     expect(verifiedRes.status).toBe(200);
+    expect(verifiedRes.body.data.phoneVerified).toBe(false);
+    expect(verifiedRes.body.data.emailVerified).toBe(true);
     const verificationToken = verifiedRes.body.data.registrationVerificationToken as string;
 
     const mismatchPasswordRes = await request(app).post('/api/v1/auth/register').send({
@@ -218,22 +219,20 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(addHotelAddress.body.data.isDefault).toBe(true);
   });
 
-  it('completes vendor dual-OTP signup with shop name, structured address, map link, and optional shop image', async () => {
+  it('completes vendor email-OTP signup with shop name, structured address, map link, and optional shop image', async () => {
     const otpRequestRes = await request(app).post('/api/v1/auth/register/otp/request').send({
       phone: '9845778899',
       email: 'kiran.mart@apnabazaar.local',
       firstName: 'Kiran',
     });
     expect(otpRequestRes.status).toBe(200);
-    const { phoneOtp, emailOtp } = otpRequestRes.body.data.devOtpHints as {
-      phoneOtp: string;
+    const { emailOtp } = otpRequestRes.body.data.devOtpHints as {
       emailOtp: string;
     };
 
     const verifiedRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
       phone: '9845778899',
       email: 'kiran.mart@apnabazaar.local',
-      phoneOtp,
       emailOtp,
     });
     expect(verifiedRes.status).toBe(200);
@@ -272,7 +271,7 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(vendorRegRes.body.data.buildingName).toContain('Lakshmi Arcade');
   });
 
-  it('completes delivery partner DigiLocker Aadhaar KYC then dual WhatsApp/Email OTP signup', async () => {
+  it('completes delivery partner DigiLocker Aadhaar KYC then email OTP signup', async () => {
     const initiateRes = await request(app).post('/api/v1/auth/digilocker/initiate').send({
       applicantName: 'Rohan Sharma',
     });
@@ -304,15 +303,13 @@ describe('Authentication, RBAC & Account Controls', () => {
       firstName: 'Rohan',
     });
     expect(otpReqRes.status).toBe(200);
-    const { phoneOtp, emailOtp } = otpReqRes.body.data.devOtpHints as {
-      phoneOtp: string;
+    const { emailOtp } = otpReqRes.body.data.devOtpHints as {
       emailOtp: string;
     };
 
     const otpVerifyRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
       phone: '9845667788',
       email: 'rohan.rider@apnabazaar.local',
-      phoneOtp,
       emailOtp,
     });
     expect(otpVerifyRes.status).toBe(200);
@@ -334,22 +331,20 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(riderRegRes.body.data.fullName).toBe('Rohan Sharma');
   });
 
-  it('completes building admin dual-OTP signup with society details, GPS/PIN address, optional scale/photo, and manual approval pending state', async () => {
+  it('completes building admin email-OTP signup with society details, GPS/PIN address, optional scale/photo, and manual approval pending state', async () => {
     const otpReqRes = await request(app).post('/api/v1/auth/register/otp/request').send({
       phone: '9845889900',
       email: 'anita.rao@apnabazaar.local',
       firstName: 'Anita',
     });
     expect(otpReqRes.status).toBe(200);
-    const { phoneOtp, emailOtp } = otpReqRes.body.data.devOtpHints as {
-      phoneOtp: string;
+    const { emailOtp } = otpReqRes.body.data.devOtpHints as {
       emailOtp: string;
     };
 
     const otpVerifyRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
       phone: '9845889900',
       email: 'anita.rao@apnabazaar.local',
-      phoneOtp,
       emailOtp,
     });
     expect(otpVerifyRes.status).toBe(200);

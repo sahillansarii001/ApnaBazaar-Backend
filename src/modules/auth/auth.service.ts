@@ -258,33 +258,43 @@ export const authService = {
       throw new ConflictError('An account with this email already exists');
     }
 
-    const phoneOtp = String(crypto.randomInt(100000, 999999));
+    const phoneVerificationRequired = env.REQUIRE_PHONE_SIGNUP_OTP;
     const emailOtp = String(crypto.randomInt(100000, 999999));
+    const phoneOtp = phoneVerificationRequired
+      ? String(crypto.randomInt(100000, 999999))
+      : undefined;
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
-    await OtpChallengeModel.create([
-      {
-        phone: normalizedPhone,
-        purpose: 'SIGNUP_PHONE',
-        codeHash: hashOtpCode(phoneOtp, normalizedPhone),
-        expiresAt,
-      },
+    const challengesToCreate = [
       {
         email: normalizedEmail,
         purpose: 'SIGNUP_EMAIL',
         codeHash: hashOtpCode(emailOtp, normalizedEmail),
         expiresAt,
       },
-    ]);
+      ...(phoneOtp
+        ? [
+            {
+              phone: normalizedPhone,
+              purpose: 'SIGNUP_PHONE',
+              codeHash: hashOtpCode(phoneOtp, normalizedPhone),
+              expiresAt,
+            },
+          ]
+        : []),
+    ];
+    await OtpChallengeModel.create(challengesToCreate);
 
     const greetingName = params.firstName?.trim() || 'Shopper';
     const [whatsappResult, emailResult] = await Promise.all([
-      dispatchWhatsAppOtp({
-        toPhone: normalizedPhone,
-        otpCode: phoneOtp,
-        recipientName: greetingName,
-        validMinutes: 10,
-      }),
+      phoneOtp
+        ? dispatchWhatsAppOtp({
+            toPhone: normalizedPhone,
+            otpCode: phoneOtp,
+            recipientName: greetingName,
+            validMinutes: 10,
+          })
+        : Promise.resolve({ delivered: false }),
       dispatchEmailNotification({
         toEmail: normalizedEmail,
         subject: 'Verify your Apna बाजार account (Email OTP)',
@@ -297,12 +307,13 @@ export const authService = {
       phone: normalizedPhone,
       email: normalizedEmail,
       expiresInSeconds: 600,
+      phoneVerificationRequired,
       whatsappDispatched: whatsappResult.delivered,
       emailDispatched: emailResult.delivered,
       ...(isNonProd
         ? {
             devOtpHints: {
-              ...(!whatsappResult.delivered ? { phoneOtp } : {}),
+              ...(phoneOtp && !whatsappResult.delivered ? { phoneOtp } : {}),
               ...(!emailResult.delivered ? { emailOtp } : {}),
             },
           }
@@ -313,18 +324,21 @@ export const authService = {
   async verifySignupOtps(params: {
     phone: string;
     email: string;
-    phoneOtp: string;
+    phoneOtp?: string;
     emailOtp: string;
   }) {
     const normalizedPhone = normalizeIndianPhone(params.phone);
     const normalizedEmail = params.email.trim().toLowerCase();
+    const phoneVerificationRequired = env.REQUIRE_PHONE_SIGNUP_OTP;
 
     const [phoneChallenge, emailChallenge] = await Promise.all([
-      OtpChallengeModel.findOne({
-        phone: normalizedPhone,
-        purpose: 'SIGNUP_PHONE',
-        consumedAt: { $exists: false },
-      }).sort({ createdAt: -1 }),
+      phoneVerificationRequired
+        ? OtpChallengeModel.findOne({
+            phone: normalizedPhone,
+            purpose: 'SIGNUP_PHONE',
+            consumedAt: { $exists: false },
+          }).sort({ createdAt: -1 })
+        : Promise.resolve(null),
       OtpChallengeModel.findOne({
         email: normalizedEmail,
         purpose: 'SIGNUP_EMAIL',
@@ -332,32 +346,37 @@ export const authService = {
       }).sort({ createdAt: -1 }),
     ]);
 
-    if (!phoneChallenge) {
+    if (phoneVerificationRequired && !phoneChallenge) {
       throw new BadRequestError('No active mobile OTP found. Request a new OTP.');
     }
     if (!emailChallenge) {
       throw new BadRequestError('No active email OTP found. Request a new OTP.');
     }
-    if (phoneChallenge.expiresAt.getTime() < Date.now()) {
+    if (phoneChallenge && phoneChallenge.expiresAt.getTime() < Date.now()) {
       throw new BadRequestError('Mobile OTP has expired. Request a new OTP.');
     }
     if (emailChallenge.expiresAt.getTime() < Date.now()) {
       throw new BadRequestError('Email OTP has expired. Request a new OTP.');
     }
-    if (phoneChallenge.attempts >= 5 || emailChallenge.attempts >= 5) {
+    if ((phoneChallenge && phoneChallenge.attempts >= 5) || emailChallenge.attempts >= 5) {
       throw new ForbiddenError('Maximum OTP verification attempts exceeded.');
     }
 
-    const phoneMatches =
-      phoneChallenge.codeHash === hashOtpCode(params.phoneOtp.trim(), normalizedPhone);
+    if (phoneChallenge) {
+      const providedPhoneOtp = params.phoneOtp?.trim() ?? '';
+      const phoneMatches =
+        providedPhoneOtp.length === 6 &&
+        phoneChallenge.codeHash === hashOtpCode(providedPhoneOtp, normalizedPhone);
+      if (!phoneMatches) {
+        phoneChallenge.attempts += 1;
+        await phoneChallenge.save();
+        throw new UnauthorizedError('Invalid mobile number OTP code');
+      }
+    }
+
     const emailMatches =
       emailChallenge.codeHash === hashOtpCode(params.emailOtp.trim(), normalizedEmail);
 
-    if (!phoneMatches) {
-      phoneChallenge.attempts += 1;
-      await phoneChallenge.save();
-      throw new UnauthorizedError('Invalid mobile number OTP code');
-    }
     if (!emailMatches) {
       emailChallenge.attempts += 1;
       await emailChallenge.save();
@@ -365,9 +384,14 @@ export const authService = {
     }
 
     const now = new Date();
-    phoneChallenge.consumedAt = now;
     emailChallenge.consumedAt = now;
-    await Promise.all([phoneChallenge.save(), emailChallenge.save()]);
+    if (phoneChallenge) {
+      phoneChallenge.consumedAt = now;
+    }
+    await Promise.all([
+      emailChallenge.save(),
+      ...(phoneChallenge ? [phoneChallenge.save()] : []),
+    ]);
 
     const registrationVerificationToken = jwt.sign(
       {
@@ -375,7 +399,7 @@ export const authService = {
         purpose: 'SIGNUP_VERIFIED',
         phone: normalizedPhone,
         email: normalizedEmail,
-        phoneVerified: true,
+        phoneVerified: phoneVerificationRequired,
         emailVerified: true,
       },
       env.JWT_SECRET,
@@ -387,7 +411,7 @@ export const authService = {
 
     return {
       verified: true,
-      phoneVerified: true,
+      phoneVerified: phoneVerificationRequired,
       emailVerified: true,
       registrationVerificationToken,
     };

@@ -156,7 +156,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/modules/analytics/analytics.routes.ts`: Revenue, GMV chart, group-buy adoption ratio, and top shop analytics routes.
 - `src/modules/announcements/announcements.routes.ts`: Society notice creation, update, deletion, and resident broadcast listing routes.
 - `src/modules/auth/auth.routes.ts`: Auth HTTP endpoints (`/register`, `/register/otp/request`, `/register/otp/verify`, `/digilocker/*`, `/login`, `/otp/*`, `/me`, `/logout`).
-- `src/modules/auth/auth.service.ts`: Password hashing, dual WhatsApp + Email signup OTP generation/verification with signed `SIGNUP_VERIFIED` tokens, DigiLocker Aadhaar eKYC linking (`DeliveryPartnerDocument`), Building Admin society + optional scale/photo onboarding (`PENDING` Super Admin review), first/last name & optional/labeled address onboarding, email/phone identifier lookup, server role resolution, and JWT session issuance.
+- `src/modules/auth/auth.service.ts`: Password hashing, email signup OTP verification (via Resend, with optional WhatsApp phone OTP gated behind `REQUIRE_PHONE_SIGNUP_OTP=true`) issuing signed `SIGNUP_VERIFIED` tokens, DigiLocker Aadhaar eKYC linking (`DeliveryPartnerDocument`), Building Admin society + optional scale/photo onboarding (`PENDING` Super Admin review), first/last name & optional/labeled address onboarding, email/phone identifier lookup, server role resolution, and JWT session issuance.
 - `src/modules/buildings/buildings.routes.ts`: Building profile, dashboard, floors, flats, delivery slots, and floor overview HTTP endpoints.
 - `src/modules/buildings/buildings.service.ts`: Building administration service enforcing flat capacity limits, returning uploaded building photo, declared floor/flat counts, and approval status, and privacy-safe floor delivery aggregation.
 - `src/modules/cart/cart.routes.ts`: Cart retrieval, item mutation, coupon validation, and shop grouping routes.
@@ -230,7 +230,7 @@ When `Client` runs with `EXPO_PUBLIC_USE_MOCK_DATA=false`:
 ## 13. Deployment & Environment Variables
 
 Run locally:
-1. Copy `.env.example` to `.env` and configure MongoDB (`DATABASE_URL` and optional `DATABASE_FALLBACK_URL`), strong random secrets (`JWT_SECRET`, `QR_SIGNING_SECRET`), and any external provider keys (`SUPABASE_*`, `RAZORPAY_*`, `CLOUDINARY_*`, `FIREBASE_*`, `GOOGLE_MAPS_API_KEY`, `REDIS_URL`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`). Note production (`NODE_ENV=production`) throws on startup if `JWT_SECRET` or `QR_SIGNING_SECRET` still holds dev/placeholder strings.
+1. Copy `.env.example` to `.env` and configure MongoDB (`DATABASE_URL` and optional `DATABASE_FALLBACK_URL`), strong random secrets (`JWT_SECRET`, `QR_SIGNING_SECRET`), and any external provider keys (`SUPABASE_*`, `RAZORPAY_*`, `CLOUDINARY_*`, `FIREBASE_*`, `GOOGLE_MAPS_API_KEY`, `REDIS_URL`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and optional `WHATSAPP_*` with `REQUIRE_PHONE_SIGNUP_OTP=false` until WhatsApp setup is ready). Note production (`NODE_ENV=production`) throws on startup if `JWT_SECRET` or `QR_SIGNING_SECRET` still holds dev/placeholder strings.
 2. Run `npm ci`, `npm run build`, `npm run sync:indexes`, `npm run seed` (dev only), and `npm start`.
 
 ## 14. Known Pending Items & Operational Notes
