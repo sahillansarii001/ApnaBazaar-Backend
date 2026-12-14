@@ -282,6 +282,7 @@ export interface BuildingAdminDocument extends Document {
   _id: Types.ObjectId;
   userId: Types.ObjectId;
   buildingId: Types.ObjectId;
+  designation?: string;
   isPrimary: boolean;
 }
 
@@ -289,6 +290,7 @@ const buildingAdminSchema = new Schema<BuildingAdminDocument>(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
     buildingId: { type: Schema.Types.ObjectId, ref: 'Building', required: true },
+    designation: { type: String, default: 'Society Secretary', trim: true },
     isPrimary: { type: Boolean, default: true },
   },
   { timestamps: true }

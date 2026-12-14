@@ -16,8 +16,8 @@ import { asyncHandler } from '@/utils/asyncHandler';
 
 const signupAddressSchema = z.object({
   label: z.string().trim().min(1).max(40).default('Home'),
-  flatNumber: z.string().trim().min(1).max(60),
-  buildingName: z.string().trim().min(2).max(160),
+  flatNumber: z.string().trim().max(60).optional().default(''),
+  buildingName: z.string().trim().max(160).optional().default(''),
   street: z.string().trim().min(2).max(200),
   area: z.string().trim().min(2).max(120),
   city: z.string().trim().min(2).max(80),
@@ -52,6 +52,11 @@ const registerSchema = z
       .optional(),
     shopImage: z.string().max(5_000_000).optional(),
     digiLockerVerificationToken: z.string().min(10).optional(),
+    designation: z.string().trim().min(2).max(80).optional(),
+    societyFullName: z.string().trim().min(2).max(200).optional(),
+    totalFloors: z.coerce.number().int().min(1).max(200).optional(),
+    totalFlats: z.coerce.number().int().min(1).max(5000).optional(),
+    buildingImage: z.string().max(5_000_000).optional(),
     buildingName: z.string().trim().max(160).optional(),
     flatNumber: z.string().trim().max(40).optional(),
   })

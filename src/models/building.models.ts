@@ -13,10 +13,13 @@ export interface BuildingDocument extends Document {
   addressLine: string;
   area: string;
   city: string;
+  state?: string;
   pinCode: string;
   latitude: number;
   longitude: number;
   gateInstructions: string;
+  totalFloors?: number;
+  totalFlats?: number;
   imageKey: string;
   imageUrl?: string;
   approvalStatus: ApprovalStatus;
@@ -31,10 +34,13 @@ const buildingSchema = new Schema<BuildingDocument>(
     addressLine: { type: String, required: true },
     area: { type: String, required: true },
     city: { type: String, default: 'Bengaluru' },
+    state: { type: String, default: 'Karnataka' },
     pinCode: { type: String, default: '560038' },
     latitude: { type: Number, default: 12.9716 },
     longitude: { type: Number, default: 77.6412 },
     gateInstructions: { type: String, default: 'Gate 1 Entry' },
+    totalFloors: { type: Number },
+    totalFlats: { type: Number },
     imageKey: { type: String, default: 'greenHeightsBuilding' },
     imageUrl: { type: String },
     approvalStatus: {

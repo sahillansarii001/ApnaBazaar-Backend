@@ -92,8 +92,8 @@ export interface ClientUserSessionPayload {
 
 export interface SignupAddressInput {
   label: string;
-  flatNumber: string;
-  buildingName: string;
+  flatNumber?: string;
+  buildingName?: string;
   street: string;
   area: string;
   city: string;
@@ -132,11 +132,12 @@ function extractCoordinatesFromMapUrl(
   return null;
 }
 
-async function resolveOptionalShopImageUrl(
-  rawShopImage: string | undefined,
-  shopCode: string
+async function resolveOptionalUploadedImageUrl(
+  rawImage: string | undefined,
+  folder: 'shops' | 'buildings',
+  filePrefix: string
 ): Promise<string | undefined> {
-  const trimmed = rawShopImage?.trim();
+  const trimmed = rawImage?.trim();
   if (!trimmed) return undefined;
 
   if (/^https?:\/\//i.test(trimmed)) {
@@ -156,9 +157,9 @@ async function resolveOptionalShopImageUrl(
   if (integrationFlags.cloudinaryConfigured && env.NODE_ENV !== 'test') {
     const uploaded = await uploadAssetBuffer({
       buffer,
-      folder: 'shops',
+      folder,
       isPrivate: false,
-      originalFilename: `${shopCode.toLowerCase()}.${ext}`,
+      originalFilename: `${filePrefix.toLowerCase()}.${ext}`,
     });
     if (uploaded.publicUrl) {
       return uploaded.publicUrl;
@@ -406,6 +407,11 @@ export const authService = {
     mapLink?: string;
     shopImage?: string;
     digiLockerVerificationToken?: string;
+    designation?: string;
+    societyFullName?: string;
+    totalFloors?: number;
+    totalFlats?: number;
+    buildingImage?: string;
     buildingName?: string;
     flatNumber?: string;
   }): Promise<ClientUserSessionPayload> {
@@ -523,8 +529,8 @@ export const authService = {
           label: addr.label.trim() || 'Home',
           name: resolvedFullName,
           phoneNumber: normalizedPhone,
-          buildingName: addr.buildingName.trim(),
-          flatNumber: addr.flatNumber.trim(),
+          buildingName: addr.buildingName?.trim() || 'Green Park Residency',
+          flatNumber: addr.flatNumber?.trim() || 'Flat 101',
           street: addr.street.trim(),
           area: addr.area.trim(),
           city: addr.city.trim(),
@@ -589,7 +595,11 @@ export const authService = {
         longitude = geo.longitude;
       }
 
-      const coverUrl = await resolveOptionalShopImageUrl(params.shopImage, shopCode);
+      const coverUrl = await resolveOptionalUploadedImageUrl(
+        params.shopImage,
+        'shops',
+        shopCode
+      );
 
       await ShopModel.create({
         vendorId: vendor._id,
@@ -630,17 +640,58 @@ export const authService = {
         });
       }
     } else if (mappedRole === 'BUILDING_ADMIN') {
+      const buildingCode = `BLD-${Math.floor(1000 + Math.random() * 8999)}`;
+      const addr = params.address;
+      const resolvedBuildingName =
+        params.buildingName?.trim() ||
+        addr?.buildingName?.trim() ||
+        'New Society';
+      const resolvedSocietyName =
+        params.societyFullName?.trim() || resolvedBuildingName;
+      const formattedAddressLine = addr
+        ? [addr.street, addr.area, addr.city, addr.pinCode].filter(Boolean).join(', ')
+        : 'Bengaluru';
+      const resolvedArea = addr?.area?.trim() || 'Indiranagar';
+      const resolvedCity = addr?.city?.trim() || 'Bengaluru';
+      const resolvedState = addr?.state?.trim() || 'Karnataka';
+      const resolvedPinCode = addr?.pinCode?.trim() || '560038';
+
+      let latitude = addr?.latitude;
+      let longitude = addr?.longitude;
+      if ((latitude === undefined || longitude === undefined) && addr) {
+        const geo = await geocodeAddress(
+          `${addr.street}, ${resolvedArea}, ${resolvedCity} ${resolvedPinCode}`
+        );
+        latitude = geo.latitude;
+        longitude = geo.longitude;
+      }
+
+      const uploadedBuildingImageUrl = await resolveOptionalUploadedImageUrl(
+        params.buildingImage,
+        'buildings',
+        buildingCode
+      );
+
       const newBuilding = await BuildingModel.create({
-        code: `BLD-${Math.floor(1000 + Math.random() * 8999)}`,
-        name: params.buildingName?.trim() || 'New Society',
-        societyFullName: params.buildingName?.trim() || 'New Residential Society',
-        addressLine: 'Bengaluru',
-        area: 'Indiranagar',
+        code: buildingCode,
+        name: resolvedBuildingName,
+        societyFullName: resolvedSocietyName,
+        addressLine: formattedAddressLine,
+        area: resolvedArea,
+        city: resolvedCity,
+        state: resolvedState,
+        pinCode: resolvedPinCode,
+        ...(latitude !== undefined ? { latitude } : {}),
+        ...(longitude !== undefined ? { longitude } : {}),
+        ...(params.totalFloors !== undefined ? { totalFloors: params.totalFloors } : {}),
+        ...(params.totalFlats !== undefined ? { totalFlats: params.totalFlats } : {}),
+        ...(uploadedBuildingImageUrl ? { imageUrl: uploadedBuildingImageUrl } : {}),
         approvalStatus: 'PENDING',
       });
       await BuildingAdminModel.create({
         userId: user._id,
         buildingId: newBuilding._id,
+        designation: params.designation?.trim() || 'Society Secretary',
         isPrimary: true,
       });
     }

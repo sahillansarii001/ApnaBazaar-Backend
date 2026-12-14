@@ -333,4 +333,68 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(riderRegRes.body.data.role).toBe('delivery');
     expect(riderRegRes.body.data.fullName).toBe('Rohan Sharma');
   });
+
+  it('completes building admin dual-OTP signup with society details, GPS/PIN address, optional scale/photo, and manual approval pending state', async () => {
+    const otpReqRes = await request(app).post('/api/v1/auth/register/otp/request').send({
+      phone: '9845889900',
+      email: 'anita.rao@apnabazaar.local',
+      firstName: 'Anita',
+    });
+    expect(otpReqRes.status).toBe(200);
+    const { phoneOtp, emailOtp } = otpReqRes.body.data.devOtpHints as {
+      phoneOtp: string;
+      emailOtp: string;
+    };
+
+    const otpVerifyRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
+      phone: '9845889900',
+      email: 'anita.rao@apnabazaar.local',
+      phoneOtp,
+      emailOtp,
+    });
+    expect(otpVerifyRes.status).toBe(200);
+    const regOtpToken = otpVerifyRes.body.data.registrationVerificationToken as string;
+
+    const sampleBuildingPng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+    const adminRegRes = await request(app).post('/api/v1/auth/register').send({
+      firstName: 'Anita',
+      lastName: 'Rao',
+      designation: 'Society Secretary',
+      phone: '9845889900',
+      email: 'anita.rao@apnabazaar.local',
+      password: 'Password123!',
+      confirmPassword: 'Password123!',
+      role: 'building-admin',
+      registrationVerificationToken: regOtpToken,
+      buildingName: 'Emerald Towers',
+      societyFullName: 'Emerald Towers Owners Welfare Society',
+      address: {
+        label: 'Society',
+        street: '100 Feet Road',
+        area: 'Indiranagar',
+        city: 'Bengaluru',
+        state: 'Karnataka',
+        pinCode: '560038',
+      },
+      totalFloors: 12,
+      totalFlats: 96,
+      buildingImage: sampleBuildingPng,
+    });
+
+    expect(adminRegRes.status).toBe(201);
+    expect(adminRegRes.body.data.role).toBe('building-admin');
+    expect(adminRegRes.body.data.buildingName).toBe('Emerald Towers Owners Welfare Society');
+
+    const adminToken = adminRegRes.body.data.token as string;
+    const dashboardRes = await request(app)
+      .get('/api/v1/buildings/me/dashboard')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(dashboardRes.status).toBe(200);
+    expect(dashboardRes.body.data.approvalStatus).toBe('PENDING');
+    expect(dashboardRes.body.data.totalFlatsCount).toBe(96);
+    expect(dashboardRes.body.data.declaredFloorsCount).toBe(12);
+    expect(dashboardRes.body.data.imageUrl).toBe(sampleBuildingPng);
+  });
 });

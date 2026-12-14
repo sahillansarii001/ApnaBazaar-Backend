@@ -141,11 +141,11 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/integrations/supabase/supabaseAuthAdapter.ts`: Supabase Auth verification adapter using `@supabase/supabase-js` `getUser` and HS256 JWT fallback without ESM loader issues.
 
 ### MongoDB Models & Development Seed (`src/models/`, `src/seeds/`)
-- `src/models/building.models.ts`: Building, floor, flat, resident membership, gate slot, and society announcement Mongoose schemas.
+- `src/models/building.models.ts`: Building (`societyFullName`, `state`, `totalFloors`, `totalFlats`, `imageUrl`, and manual `approvalStatus`), floor, flat, resident membership, gate slot, and society announcement Mongoose schemas.
 - `src/models/catalog.models.ts`: Shop (`addressLine`, `area`, `city`, `state`, `pinCode`, `mapLink`, `coverUrl`), hours, KYC documents, category, product, pack option, images, inventory ledger, wishlist, and recently-viewed schemas.
 - `src/models/commerce.models.ts`: Cart, cart items, group campaign, discount tiers, participants, parent order, shop order, items, status history, payment, allocations, webhook log, refund, settlement, and coupons.
 - `src/models/deliveryQr.models.ts`: Delivery assignment, route stops, sealed package, cryptographic QR token, scan audit history, status timeline, and payout ledger schemas.
-- `src/models/identity.models.ts`: User, role assignment, profile, customer, address, vendor, delivery partner, partner docs, building admin, super admin, and audit log schemas.
+- `src/models/identity.models.ts`: User, role assignment, profile, customer, address, vendor, delivery partner, partner docs, building admin (`designation`), super admin, and audit log schemas.
 - `src/models/index.ts`: Barrel module re-exporting all 58 Mongoose models.
 - `src/models/operations.models.ts`: Notification, device token, verified review, support ticket, ticket reply, service area, and platform setting schemas.
 - `src/seeds/seedDatabase.ts`: Idempotent development data seeder populating buildings, shops, categories, SKUs, group deals, orders, packages, signed QR tokens, residents, slots, and 5 test accounts (`ApnaBazaar@2026`).
@@ -156,9 +156,9 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/modules/analytics/analytics.routes.ts`: Revenue, GMV chart, group-buy adoption ratio, and top shop analytics routes.
 - `src/modules/announcements/announcements.routes.ts`: Society notice creation, update, deletion, and resident broadcast listing routes.
 - `src/modules/auth/auth.routes.ts`: Auth HTTP endpoints (`/register`, `/register/otp/request`, `/register/otp/verify`, `/digilocker/*`, `/login`, `/otp/*`, `/me`, `/logout`).
-- `src/modules/auth/auth.service.ts`: Password hashing, dual WhatsApp + Email signup OTP generation/verification with signed `SIGNUP_VERIFIED` tokens, DigiLocker Aadhaar eKYC linking (`DeliveryPartnerDocument`), first/last name & optional/labeled address onboarding, email/phone identifier lookup, server role resolution, and JWT session issuance.
+- `src/modules/auth/auth.service.ts`: Password hashing, dual WhatsApp + Email signup OTP generation/verification with signed `SIGNUP_VERIFIED` tokens, DigiLocker Aadhaar eKYC linking (`DeliveryPartnerDocument`), Building Admin society + optional scale/photo onboarding (`PENDING` Super Admin review), first/last name & optional/labeled address onboarding, email/phone identifier lookup, server role resolution, and JWT session issuance.
 - `src/modules/buildings/buildings.routes.ts`: Building profile, dashboard, floors, flats, delivery slots, and floor overview HTTP endpoints.
-- `src/modules/buildings/buildings.service.ts`: Building administration service enforcing flat capacity limits and privacy-safe floor delivery aggregation.
+- `src/modules/buildings/buildings.service.ts`: Building administration service enforcing flat capacity limits, returning uploaded building photo, declared floor/flat counts, and approval status, and privacy-safe floor delivery aggregation.
 - `src/modules/cart/cart.routes.ts`: Cart retrieval, item mutation, coupon validation, and shop grouping routes.
 - `src/modules/cart/cart.service.ts`: Authoritative server-side cart calculation applying live product offers, group prices, delivery charges, and coupon limits.
 - `src/modules/categories/categories.routes.ts`: Grocery category listing and admin category management routes.
@@ -224,7 +224,7 @@ When `Client` runs with `EXPO_PUBLIC_USE_MOCK_DATA=false`:
 - `npm run lint` (`eslint "src/**/*.ts" "tests/**/*.ts"`): 0 errors.
 - `npm run build` (`tsc && tsc-alias`): compiled `dist/` with resolved CommonJS paths.
 - `npm run seed` (`tsx src/seeds/seedDatabase.ts`): seeded all collections in local `apnabazaar`.
-- `npm test` (`jest --runInBand` against `apnabazaar_test`): 3/3 test suites passed, 7/7 tests passed.
+- `npm test` (`jest --runInBand` against `apnabazaar_test`): 3/3 test suites passed, 12/12 tests passed.
 - Compiled `node dist/server.js` HTTP probe verified `200` on `/health`, `/api-docs/`, and role logins/dashboards for Customer, Vendor, Delivery Partner, Super Admin, and Building Admin, plus `403` on wrong-role login.
 
 ## 13. Deployment & Environment Variables
