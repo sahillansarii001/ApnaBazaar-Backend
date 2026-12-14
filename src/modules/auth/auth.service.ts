@@ -274,6 +274,7 @@ export const authService = {
   },
 
   async login(params: {
+    identifier?: string;
     phone?: string;
     email?: string;
     password?: string;
@@ -281,6 +282,12 @@ export const authService = {
     role?: ClientRoleSlug;
   }): Promise<ClientUserSessionPayload> {
     let user = null;
+    const rawIdentifier = params.identifier?.trim();
+    const resolvedEmail =
+      params.email?.trim() || (rawIdentifier?.includes('@') ? rawIdentifier : undefined);
+    const resolvedPhone =
+      params.phone?.trim() ||
+      (rawIdentifier && !rawIdentifier.includes('@') ? rawIdentifier : undefined);
 
     if (params.supabaseAccessToken) {
       const claims = await verifySupabaseOrAppToken(params.supabaseAccessToken);
@@ -292,25 +299,25 @@ export const authService = {
           ...(claims.email ? [{ email: claims.email.toLowerCase() }] : []),
         ],
       });
-    } else if (params.phone || params.email) {
+    } else if (resolvedPhone || resolvedEmail) {
       if (!params.password) {
         throw new BadRequestError('Password is required for login');
       }
-      const query = params.phone
-        ? { phone: normalizeIndianPhone(params.phone), deletedAt: { $exists: false } }
-        : { email: params.email?.toLowerCase(), deletedAt: { $exists: false } };
+      const query = resolvedPhone
+        ? { phone: normalizeIndianPhone(resolvedPhone), deletedAt: { $exists: false } }
+        : { email: resolvedEmail?.toLowerCase(), deletedAt: { $exists: false } };
 
       user = await UserModel.findOne(query);
       if (!user || !user.passwordHash) {
-        throw new UnauthorizedError('Invalid mobile number or password');
+        throw new UnauthorizedError('Invalid email/phone or password');
       }
 
       const passwordMatches = await bcrypt.compare(params.password, user.passwordHash);
       if (!passwordMatches) {
-        throw new UnauthorizedError('Invalid mobile number or password');
+        throw new UnauthorizedError('Invalid email/phone or password');
       }
     } else {
-      throw new BadRequestError('Provide mobile number/email with password or Supabase token');
+      throw new BadRequestError('Provide email or mobile number with password');
     }
 
     if (!user) {

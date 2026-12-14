@@ -10,7 +10,7 @@ This backend powers all five React Native / Expo mobile applications inside a si
 
 - **Single Backend, Five Role Apps**: Customer, Vendor, Delivery Partner, Building Admin, and Super Admin mobile apps share one REST API, WebSocket server, and MongoDB database.
 - **Database Choice (MongoDB + Mongoose)**: Although initial specs suggested PostgreSQL/Prisma, MongoDB (`localhost:27017/apnabazaar` locally, `mongoose` `^8.13.2`) was chosen with `runAtomicSession` (`src/config/database.ts`), which executes multi-document transactions on replica sets/Atlas and falls back gracefully on standalone local `mongod`.
-- **Single Unified Role-Verified Auth**: Authentication verifies Supabase tokens (when configured) or local HMAC JWT + bcryptjs password hashes against `User` and `UserRoleAssignment` records in MongoDB. Clients supply a requested portal role on `/api/v1/auth/login`; the backend rejects mismatched roles (`403`) and blocked/suspended users (`403`).
+- **Single Credential-Based Auth**: Authentication verifies Supabase tokens (when configured) or local HMAC JWT + bcryptjs password hashes against `User` and `UserRoleAssignment` records in MongoDB. Clients submit email/phone (`identifier`) and password to `/api/v1/auth/login`; the server resolves the user's real role automatically (`user.primaryRole`) and rejects mismatched `role` overrides (`403`) or blocked accounts (`403`).
 - **Integer Paise Money Handling**: Currency helpers (`src/utils/money.ts`) calculate discounts, shipping shares, platform commission, and gateway amounts in integer paise to prevent floating-point drift.
 - **Third-Party Adapter Fallbacks**: Integrations (`Supabase Auth`, `Razorpay`, `Cloudinary`, `Firebase FCM`, `Google Maps`, `Resend`, `Redis/BullMQ`) run against real external APIs when keys are configured in `.env` and expose local sandbox/in-process fallbacks for offline development and automated tests.
 - **Build Path Resolution**: TypeScript builds use `tsc && tsc-alias` so compiled CommonJS modules under `dist/` resolve `@/*` aliases cleanly under `node dist/server.js`.
@@ -108,7 +108,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 
 ### Application Bootstrap & Config (`src/`)
 - `src/app.ts`: Express factory configuring Helmet, CORS, compression, raw-body JSON parser, Pino HTTP logger, rate limiters, `/health`, Swagger docs, and all 26 `/api/v1/*` routers.
-- `src/server.ts`: Entrypoint connecting MongoDB, seeding in development, starting Socket.IO gateway and queue workers, and binding graceful `SIGINT`/`SIGTERM` shutdown.
+- `src/server.ts`: Entrypoint connecting MongoDB, seeding in development, starting Socket.IO gateway and queue workers, logging reachable localhost and LAN IPv4 API URLs, and binding graceful `SIGINT`/`SIGTERM` shutdown.
 - `src/config/database.ts`: Mongoose connection manager (`family: 4`, `6s`/`8s` timeouts) detecting replica set support, translating Atlas TLS/whitelist/auth errors cleanly, and falling back to `DATABASE_FALLBACK_URL` in development when primary DB is unreachable.
 - `src/config/env.ts`: Zod-validated runtime configuration schema exporting typed `env` and external service `integrationFlags`.
 - `src/config/logger.ts`: Structured Pino logger instance masking authorization and secret fields.
@@ -155,7 +155,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/modules/analytics/analytics.routes.ts`: Revenue, GMV chart, group-buy adoption ratio, and top shop analytics routes.
 - `src/modules/announcements/announcements.routes.ts`: Society notice creation, update, deletion, and resident broadcast listing routes.
 - `src/modules/auth/auth.routes.ts`: Auth HTTP endpoints (`/register`, `/login`, `/otp/*`, `/password/*`, `/me`, `/logout`).
-- `src/modules/auth/auth.service.ts`: Password hashing, OTP generation/verification, role verification, and JWT session issuance.
+- `src/modules/auth/auth.service.ts`: Password hashing, OTP generation/verification, email/phone identifier lookup, server role resolution, and JWT session issuance.
 - `src/modules/buildings/buildings.routes.ts`: Building profile, dashboard, floors, flats, delivery slots, and floor overview HTTP endpoints.
 - `src/modules/buildings/buildings.service.ts`: Building administration service enforcing flat capacity limits and privacy-safe floor delivery aggregation.
 - `src/modules/cart/cart.routes.ts`: Cart retrieval, item mutation, coupon validation, and shop grouping routes.

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import os from 'node:os';
 import { createApp } from '@/app';
 import { connectDatabase, disconnectDatabase } from '@/config/database';
 import { env } from '@/config/env';
@@ -36,8 +37,16 @@ async function startServer(): Promise<void> {
   });
 
   httpServer.listen(env.PORT, () => {
+    const lanUrls = Object.values(os.networkInterfaces())
+      .flat()
+      .filter(
+        (iface): iface is os.NetworkInterfaceInfo =>
+          Boolean(iface && iface.family === 'IPv4' && !iface.internal)
+      )
+      .map((iface) => `http://${iface.address}:${env.PORT}`);
+
     logger.info(
-      { port: env.PORT, env: env.NODE_ENV },
+      { port: env.PORT, env: env.NODE_ENV, lanUrls },
       `Apna Bazaar API listening on http://localhost:${env.PORT}`
     );
   });

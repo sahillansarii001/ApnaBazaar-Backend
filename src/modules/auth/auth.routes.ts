@@ -19,6 +19,7 @@ const registerSchema = z.object({
 });
 
 const loginSchema = z.object({
+  identifier: z.string().trim().min(3).optional(),
   phone: z.string().trim().optional(),
   email: z.string().email().optional(),
   password: z.string().optional(),

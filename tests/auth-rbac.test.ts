@@ -100,4 +100,20 @@ describe('Authentication, RBAC & Account Controls', () => {
     });
     expect(retryLogin.status).toBe(200);
   });
+
+  it('infers role automatically from email or phone credentials when role is omitted', async () => {
+    const vendorByEmail = await request(app).post('/api/v1/auth/login').send({
+      identifier: 'sharma.vendor@apnabazaar.local',
+      password: 'ApnaBazaar@2026',
+    });
+    expect(vendorByEmail.status).toBe(200);
+    expect(vendorByEmail.body.data.role).toBe('vendor');
+
+    const buildingByPhone = await request(app).post('/api/v1/auth/login').send({
+      identifier: '9845511102',
+      password: 'ApnaBazaar@2026',
+    });
+    expect(buildingByPhone.status).toBe(200);
+    expect(buildingByPhone.body.data.role).toBe('building-admin');
+  });
 });
