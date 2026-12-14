@@ -8,14 +8,55 @@ import type { AuthenticatedRequest } from '@/types/api';
 import { sendCreated, sendSuccess } from '@/utils/apiResponse';
 import { asyncHandler } from '@/utils/asyncHandler';
 
-const registerSchema = z.object({
-  fullName: z.string().trim().min(2).max(120),
+const signupAddressSchema = z.object({
+  label: z.string().trim().min(1).max(40).default('Home'),
+  flatNumber: z.string().trim().min(1).max(60),
+  buildingName: z.string().trim().min(2).max(160),
+  street: z.string().trim().min(2).max(200),
+  area: z.string().trim().min(2).max(120),
+  city: z.string().trim().min(2).max(80),
+  state: z.string().trim().max(80).optional(),
+  pinCode: z.string().trim().min(5).max(10),
+  latitude: z.number().optional(),
+  longitude: z.number().optional(),
+  deliveryInstructions: z.string().trim().max(240).optional(),
+});
+
+const registerSchema = z
+  .object({
+    firstName: z.string().trim().min(1).max(60).optional(),
+    lastName: z.string().trim().min(1).max(60).optional(),
+    fullName: z.string().trim().min(2).max(120).optional(),
+    phone: z.string().trim().min(10).max(16),
+    email: z.string().trim().email().optional(),
+    password: z.string().min(6).max(128).default('ApnaBazaar@2026'),
+    confirmPassword: z.string().min(6).max(128).optional(),
+    role: z.enum(['customer', 'vendor', 'delivery', 'building-admin']).default('customer'),
+    registrationVerificationToken: z.string().min(10).optional(),
+    address: signupAddressSchema.optional(),
+    buildingName: z.string().trim().max(160).optional(),
+    flatNumber: z.string().trim().max(40).optional(),
+  })
+  .refine(
+    (data) => Boolean(data.fullName?.trim() || data.firstName?.trim()),
+    { message: 'First name or full name is required', path: ['firstName'] }
+  )
+  .refine(
+    (data) => !data.confirmPassword || data.confirmPassword === data.password,
+    { message: 'Passwords do not match', path: ['confirmPassword'] }
+  );
+
+const signupOtpRequestSchema = z.object({
   phone: z.string().trim().min(10).max(16),
-  email: z.string().email().optional(),
-  password: z.string().min(6).max(128).default('ApnaBazaar@2026'),
-  role: z.enum(['customer', 'vendor', 'delivery', 'building-admin']).default('customer'),
-  buildingName: z.string().trim().max(160).optional(),
-  flatNumber: z.string().trim().max(40).optional(),
+  email: z.string().trim().email(),
+  firstName: z.string().trim().max(60).optional(),
+});
+
+const signupOtpVerifySchema = z.object({
+  phone: z.string().trim().min(10).max(16),
+  email: z.string().trim().email(),
+  phoneOtp: z.string().trim().length(6),
+  emailOtp: z.string().trim().length(6),
 });
 
 const loginSchema = z.object({
@@ -45,6 +86,28 @@ const otpVerifySchema = z.object({
 });
 
 export const authRouter = Router();
+
+authRouter.post(
+  '/register/otp/request',
+  authRateLimiter,
+  validateBody(signupOtpRequestSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = req.body as z.infer<typeof signupOtpRequestSchema>;
+    const result = await authService.requestSignupOtps(body);
+    sendSuccess(res, result, 'Verification OTPs sent to phone and email');
+  })
+);
+
+authRouter.post(
+  '/register/otp/verify',
+  authRateLimiter,
+  validateBody(signupOtpVerifySchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = req.body as z.infer<typeof signupOtpVerifySchema>;
+    const result = await authService.verifySignupOtps(body);
+    sendSuccess(res, result, 'Phone and email verified successfully');
+  })
+);
 
 authRouter.post(
   '/register',

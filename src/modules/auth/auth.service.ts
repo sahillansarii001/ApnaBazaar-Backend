@@ -1,12 +1,15 @@
 import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { Schema, model, models, type Document, type Types } from 'mongoose';
+import { env } from '@/config/env';
 import {
   CLIENT_SLUG_TO_ROLE_ENUM,
   ROLE_ENUM_TO_CLIENT_SLUG,
   type ClientRoleSlug,
   type RoleType,
 } from '@/constants/domainRules';
+import { geocodeAddress } from '@/integrations/maps/googleMapsAdapter';
 import { dispatchEmailNotification } from '@/integrations/messaging/notificationChannelsAdapter';
 import {
   issueAppAccessToken,
@@ -37,8 +40,9 @@ import { extractInitials, normalizeIndianPhone } from '@/utils/phone';
 
 interface OtpChallengeDoc extends Document {
   _id: Types.ObjectId;
-  phone: string;
-  purpose: 'LOGIN' | 'RECOVERY';
+  phone?: string;
+  email?: string;
+  purpose: 'LOGIN' | 'RECOVERY' | 'SIGNUP_PHONE' | 'SIGNUP_EMAIL';
   codeHash: string;
   expiresAt: Date;
   attempts: number;
@@ -47,8 +51,13 @@ interface OtpChallengeDoc extends Document {
 
 const otpChallengeSchema = new Schema<OtpChallengeDoc>(
   {
-    phone: { type: String, required: true, index: true },
-    purpose: { type: String, enum: ['LOGIN', 'RECOVERY'], required: true },
+    phone: { type: String, index: true },
+    email: { type: String, trim: true, lowercase: true, index: true },
+    purpose: {
+      type: String,
+      enum: ['LOGIN', 'RECOVERY', 'SIGNUP_PHONE', 'SIGNUP_EMAIL'],
+      required: true,
+    },
     codeHash: { type: String, required: true },
     expiresAt: { type: Date, required: true },
     attempts: { type: Number, default: 0 },
@@ -64,16 +73,33 @@ export interface ClientUserSessionPayload {
   id: string;
   role: ClientRoleSlug;
   fullName: string;
+  firstName?: string;
+  lastName?: string;
   phone: string;
   email?: string | null;
   buildingName: string;
   flatLabel: string;
   addressLine: string;
+  hasSavedAddress?: boolean;
   token: string;
 }
 
-function hashOtpCode(code: string, phone: string): string {
-  return crypto.createHash('sha256').update(`${phone}:${code}`).digest('hex');
+export interface SignupAddressInput {
+  label: string;
+  flatNumber: string;
+  buildingName: string;
+  street: string;
+  area: string;
+  city: string;
+  state?: string;
+  pinCode: string;
+  latitude?: number;
+  longitude?: number;
+  deliveryInstructions?: string;
+}
+
+function hashOtpCode(code: string, target: string): string {
+  return crypto.createHash('sha256').update(`${target.trim().toLowerCase()}:${code}`).digest('hex');
 }
 
 async function buildHydratedSessionPayload(
@@ -97,6 +123,7 @@ async function buildHydratedSessionPayload(
   let buildingName = 'Apna बाजार HQ';
   let flatLabel = 'Bengaluru Operations';
   let addressLine = 'Central Operations Control';
+  let hasSavedAddress = true;
 
   if (activeRole === 'CUSTOMER' && customer) {
     const defaultAddress = await AddressModel.findOne({
@@ -105,11 +132,12 @@ async function buildHydratedSessionPayload(
     })
       .sort({ isDefault: -1, createdAt: 1 })
       .lean();
-    buildingName = defaultAddress?.buildingName ?? 'Green Park Residency';
+    hasSavedAddress = Boolean(defaultAddress);
+    buildingName = defaultAddress?.buildingName ?? 'Add Delivery Address';
     flatLabel = defaultAddress
       ? `${defaultAddress.flatNumber}, ${defaultAddress.area}, ${defaultAddress.city}`
-      : 'Flat 402, Indiranagar, Bengaluru';
-    addressLine = defaultAddress?.street ?? '100 Feet Road, Indiranagar, Bengaluru';
+      : 'Tap to add flat & building before checkout';
+    addressLine = defaultAddress?.street ?? 'Bengaluru Delivery Zone';
   } else if (activeRole === 'VENDOR' && vendor) {
     const shop = await ShopModel.findOne({ vendorId: vendor._id }).lean();
     buildingName = shop?.addressLine ?? 'Indiranagar, Bengaluru';
@@ -126,38 +154,229 @@ async function buildHydratedSessionPayload(
     addressLine = building?.addressLine ?? '100 Feet Road, Indiranagar';
   }
 
+  const nameTokens = (profile?.fullName ?? 'Apna Bazaar User').trim().split(/\s+/);
   return {
     id: String(user._id),
     role: ROLE_ENUM_TO_CLIENT_SLUG[activeRole],
     fullName: profile?.fullName ?? 'Apna Bazaar User',
+    firstName: profile?.firstName ?? nameTokens[0],
+    lastName: profile?.lastName ?? (nameTokens.length > 1 ? nameTokens.slice(1).join(' ') : ''),
     phone: user.phone,
     email: user.email,
     buildingName,
     flatLabel,
     addressLine,
+    hasSavedAddress,
     token,
   };
 }
 
 export const authService = {
+  async requestSignupOtps(params: {
+    phone: string;
+    email: string;
+    firstName?: string;
+  }) {
+    const normalizedPhone = normalizeIndianPhone(params.phone);
+    const normalizedEmail = params.email.trim().toLowerCase();
+
+    const [phoneTaken, emailTaken] = await Promise.all([
+      UserModel.findOne({ phone: normalizedPhone, deletedAt: { $exists: false } }).lean(),
+      UserModel.findOne({ email: normalizedEmail, deletedAt: { $exists: false } }).lean(),
+    ]);
+    if (phoneTaken) {
+      throw new ConflictError('An account with this mobile number already exists');
+    }
+    if (emailTaken) {
+      throw new ConflictError('An account with this email already exists');
+    }
+
+    const phoneOtp = String(crypto.randomInt(100000, 999999));
+    const emailOtp = String(crypto.randomInt(100000, 999999));
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+    await OtpChallengeModel.create([
+      {
+        phone: normalizedPhone,
+        purpose: 'SIGNUP_PHONE',
+        codeHash: hashOtpCode(phoneOtp, normalizedPhone),
+        expiresAt,
+      },
+      {
+        email: normalizedEmail,
+        purpose: 'SIGNUP_EMAIL',
+        codeHash: hashOtpCode(emailOtp, normalizedEmail),
+        expiresAt,
+      },
+    ]);
+
+    const greetingName = params.firstName?.trim() || 'Shopper';
+    const emailResult = await dispatchEmailNotification({
+      toEmail: normalizedEmail,
+      subject: 'Verify your Apna बाजार account (Email OTP)',
+      textBody: `Hi ${greetingName},\n\nYour Apna बाजार Email verification OTP is ${emailOtp}. It expires in 10 minutes.\n\nHar Zaroorat Ka Ek Bazaar.`,
+    });
+
+    const isNonProd = env.NODE_ENV !== 'production';
+    return {
+      phone: normalizedPhone,
+      email: normalizedEmail,
+      expiresInSeconds: 600,
+      emailDispatched: emailResult.delivered,
+      smsDispatched: false,
+      ...(isNonProd
+        ? {
+            devOtpHints: {
+              phoneOtp,
+              ...(!emailResult.delivered ? { emailOtp } : {}),
+            },
+          }
+        : {}),
+    };
+  },
+
+  async verifySignupOtps(params: {
+    phone: string;
+    email: string;
+    phoneOtp: string;
+    emailOtp: string;
+  }) {
+    const normalizedPhone = normalizeIndianPhone(params.phone);
+    const normalizedEmail = params.email.trim().toLowerCase();
+
+    const [phoneChallenge, emailChallenge] = await Promise.all([
+      OtpChallengeModel.findOne({
+        phone: normalizedPhone,
+        purpose: 'SIGNUP_PHONE',
+        consumedAt: { $exists: false },
+      }).sort({ createdAt: -1 }),
+      OtpChallengeModel.findOne({
+        email: normalizedEmail,
+        purpose: 'SIGNUP_EMAIL',
+        consumedAt: { $exists: false },
+      }).sort({ createdAt: -1 }),
+    ]);
+
+    if (!phoneChallenge) {
+      throw new BadRequestError('No active mobile OTP found. Request a new OTP.');
+    }
+    if (!emailChallenge) {
+      throw new BadRequestError('No active email OTP found. Request a new OTP.');
+    }
+    if (phoneChallenge.expiresAt.getTime() < Date.now()) {
+      throw new BadRequestError('Mobile OTP has expired. Request a new OTP.');
+    }
+    if (emailChallenge.expiresAt.getTime() < Date.now()) {
+      throw new BadRequestError('Email OTP has expired. Request a new OTP.');
+    }
+    if (phoneChallenge.attempts >= 5 || emailChallenge.attempts >= 5) {
+      throw new ForbiddenError('Maximum OTP verification attempts exceeded.');
+    }
+
+    const phoneMatches =
+      phoneChallenge.codeHash === hashOtpCode(params.phoneOtp.trim(), normalizedPhone);
+    const emailMatches =
+      emailChallenge.codeHash === hashOtpCode(params.emailOtp.trim(), normalizedEmail);
+
+    if (!phoneMatches) {
+      phoneChallenge.attempts += 1;
+      await phoneChallenge.save();
+      throw new UnauthorizedError('Invalid mobile number OTP code');
+    }
+    if (!emailMatches) {
+      emailChallenge.attempts += 1;
+      await emailChallenge.save();
+      throw new UnauthorizedError('Invalid email OTP code');
+    }
+
+    const now = new Date();
+    phoneChallenge.consumedAt = now;
+    emailChallenge.consumedAt = now;
+    await Promise.all([phoneChallenge.save(), emailChallenge.save()]);
+
+    const registrationVerificationToken = jwt.sign(
+      {
+        sub: 'signup-otp',
+        purpose: 'SIGNUP_VERIFIED',
+        phone: normalizedPhone,
+        email: normalizedEmail,
+        phoneVerified: true,
+        emailVerified: true,
+      },
+      env.JWT_SECRET,
+      {
+        expiresIn: '20m',
+        issuer: 'apnabazaar-api',
+      }
+    );
+
+    return {
+      verified: true,
+      phoneVerified: true,
+      emailVerified: true,
+      registrationVerificationToken,
+    };
+  },
+
   async registerAccount(params: {
-    fullName: string;
+    firstName?: string;
+    lastName?: string;
+    fullName?: string;
     phone: string;
     email?: string;
     password: string;
     role: 'customer' | 'vendor' | 'delivery' | 'building-admin';
+    registrationVerificationToken?: string;
+    address?: SignupAddressInput;
     buildingName?: string;
     flatNumber?: string;
   }): Promise<ClientUserSessionPayload> {
     const normalizedPhone = normalizeIndianPhone(params.phone);
+    const normalizedEmail = params.email?.trim().toLowerCase();
+
+    const rawFirst = params.firstName?.trim() ?? '';
+    const rawLast = params.lastName?.trim() ?? '';
+    const rawFull = params.fullName?.trim() ?? '';
+    const resolvedFullName = [rawFirst, rawLast].filter(Boolean).join(' ').trim() || rawFull;
+    const splitFull = resolvedFullName.split(/\s+/).filter(Boolean);
+    const resolvedFirstName = rawFirst || splitFull[0] || 'Apna';
+    const resolvedLastName =
+      rawLast || (splitFull.length > 1 ? splitFull.slice(1).join(' ') : '');
+
+    if (resolvedFullName.length < 2) {
+      throw new BadRequestError('First and last name are required');
+    }
+
+    let phoneVerified = false;
+    let emailVerified = false;
+    if (params.registrationVerificationToken) {
+      try {
+        const claims = jwt.verify(params.registrationVerificationToken, env.JWT_SECRET, {
+          issuer: 'apnabazaar-api',
+        }) as jwt.JwtPayload;
+        if (
+          claims.purpose !== 'SIGNUP_VERIFIED' ||
+          claims.phone !== normalizedPhone ||
+          (normalizedEmail && claims.email !== normalizedEmail)
+        ) {
+          throw new UnauthorizedError('OTP verification does not match phone or email');
+        }
+        phoneVerified = Boolean(claims.phoneVerified);
+        emailVerified = Boolean(claims.emailVerified);
+      } catch (err) {
+        if (err instanceof UnauthorizedError) throw err;
+        throw new UnauthorizedError('OTP verification expired. Please verify your OTPs again.');
+      }
+    }
+
     const existing = await UserModel.findOne({ phone: normalizedPhone }).lean();
     if (existing) {
       throw new ConflictError('An account with this mobile number already exists');
     }
 
-    if (params.email) {
+    if (normalizedEmail) {
       const emailTaken = await UserModel.findOne({
-        email: params.email.toLowerCase(),
+        email: normalizedEmail,
       }).lean();
       if (emailTaken) {
         throw new ConflictError('An account with this email already exists');
@@ -168,18 +387,20 @@ export const authService = {
     const passwordHash = await bcrypt.hash(params.password, 10);
     const supabaseAuthId = await syncUserWithSupabaseAuth({
       phone: normalizedPhone,
-      email: params.email,
+      email: normalizedEmail,
       password: params.password,
-      fullName: params.fullName,
+      fullName: resolvedFullName,
     });
 
     const user = await UserModel.create({
       phone: normalizedPhone,
-      email: params.email?.toLowerCase(),
+      email: normalizedEmail,
       passwordHash,
       supabaseAuthId: supabaseAuthId ?? undefined,
       primaryRole: mappedRole,
       accountStatus: 'ACTIVE',
+      phoneVerified,
+      emailVerified,
       lastLoginAt: new Date(),
     });
 
@@ -191,42 +412,83 @@ export const authService = {
 
     await UserProfileModel.create({
       userId: user._id,
-      fullName: params.fullName.trim(),
-      initials: extractInitials(params.fullName),
+      firstName: resolvedFirstName,
+      lastName: resolvedLastName || undefined,
+      fullName: resolvedFullName,
+      initials: extractInitials(resolvedFullName),
     });
 
     if (mappedRole === 'CUSTOMER') {
       const customer = await CustomerModel.create({ userId: user._id });
-      const matchingBuilding = params.buildingName
-        ? await BuildingModel.findOne({
-            name: { $regex: params.buildingName.trim(), $options: 'i' },
-          }).lean()
-        : null;
 
-      await AddressModel.create({
-        customerId: customer._id,
-        buildingId: matchingBuilding?._id,
-        label: 'Home',
-        name: params.fullName.trim(),
-        phoneNumber: normalizedPhone,
-        buildingName: params.buildingName?.trim() || 'Green Park Residency',
-        flatNumber: params.flatNumber?.trim() || 'Flat 101',
-        street: matchingBuilding?.addressLine ?? 'Indiranagar, Bengaluru',
-        area: matchingBuilding?.area ?? 'Indiranagar',
-        city: 'Bengaluru',
-        pinCode: '560038',
-        isDefault: true,
-      });
+      if (params.address) {
+        const addr = params.address;
+        const matchingBuilding = addr.buildingName
+          ? await BuildingModel.findOne({
+              name: { $regex: addr.buildingName.trim(), $options: 'i' },
+            }).lean()
+          : null;
+
+        let latitude = addr.latitude;
+        let longitude = addr.longitude;
+        if (latitude === undefined || longitude === undefined) {
+          const geo = await geocodeAddress(
+            `${addr.street}, ${addr.area}, ${addr.city} ${addr.pinCode}`
+          );
+          latitude = geo.latitude;
+          longitude = geo.longitude;
+        }
+
+        await AddressModel.create({
+          customerId: customer._id,
+          buildingId: matchingBuilding?._id,
+          label: addr.label.trim() || 'Home',
+          name: resolvedFullName,
+          phoneNumber: normalizedPhone,
+          buildingName: addr.buildingName.trim(),
+          flatNumber: addr.flatNumber.trim(),
+          street: addr.street.trim(),
+          area: addr.area.trim(),
+          city: addr.city.trim(),
+          state: addr.state?.trim() || 'Karnataka',
+          pinCode: addr.pinCode.trim(),
+          latitude,
+          longitude,
+          deliveryInstructions: addr.deliveryInstructions?.trim() || undefined,
+          isDefault: true,
+        });
+      } else if (params.buildingName || params.flatNumber) {
+        const matchingBuilding = params.buildingName
+          ? await BuildingModel.findOne({
+              name: { $regex: params.buildingName.trim(), $options: 'i' },
+            }).lean()
+          : null;
+
+        await AddressModel.create({
+          customerId: customer._id,
+          buildingId: matchingBuilding?._id,
+          label: 'Home',
+          name: resolvedFullName,
+          phoneNumber: normalizedPhone,
+          buildingName: params.buildingName?.trim() || 'Green Park Residency',
+          flatNumber: params.flatNumber?.trim() || 'Flat 101',
+          street: matchingBuilding?.addressLine ?? 'Indiranagar, Bengaluru',
+          area: matchingBuilding?.area ?? 'Indiranagar',
+          city: 'Bengaluru',
+          pinCode: '560038',
+          isDefault: true,
+        });
+      }
     } else if (mappedRole === 'VENDOR') {
       const vendor = await VendorModel.create({
         userId: user._id,
-        ownerName: params.fullName.trim(),
+        ownerName: resolvedFullName,
         approvalStatus: 'PENDING',
       });
       await ShopModel.create({
         vendorId: vendor._id,
         code: `APP-VND-${Math.floor(1000 + Math.random() * 8999)}`,
-        name: params.buildingName?.trim() || `${params.fullName.trim()} Grocery`,
+        name: params.buildingName?.trim() || `${resolvedFullName} Grocery`,
         addressLine: 'Bengaluru',
         area: 'Indiranagar',
         approvalStatus: 'PENDING',

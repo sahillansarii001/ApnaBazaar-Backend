@@ -106,7 +106,9 @@ export async function connectDatabase(mongoUri = env.DATABASE_URL): Promise<void
         await disconnectDatabase();
         await openMongooseConnection(mongoUri, 'primary');
         return;
-      } catch {}
+      } catch {
+        // Retry with unmodified hostname failed; continue to primary/fallback handling
+      }
     }
 
     const canUseDevFallback =

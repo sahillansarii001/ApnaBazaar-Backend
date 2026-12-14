@@ -14,6 +14,8 @@ export interface UserDocument extends Document {
   supabaseAuthId?: string;
   primaryRole: RoleType;
   accountStatus: AccountStatus;
+  phoneVerified?: boolean;
+  emailVerified?: boolean;
   lastLoginAt?: Date;
   deletedAt?: Date;
   createdAt: Date;
@@ -32,6 +34,8 @@ const userSchema = new Schema<UserDocument>(
       enum: ['ACTIVE', 'PENDING_VERIFICATION', 'SUSPENDED', 'BLOCKED'],
       default: 'ACTIVE',
     },
+    phoneVerified: { type: Boolean, default: false },
+    emailVerified: { type: Boolean, default: false },
     lastLoginAt: { type: Date },
     deletedAt: { type: Date },
   },
@@ -61,6 +65,8 @@ userRoleAssignmentSchema.index({ userId: 1, role: 1 }, { unique: true });
 export interface UserProfileDocument extends Document {
   _id: Types.ObjectId;
   userId: Types.ObjectId;
+  firstName?: string;
+  lastName?: string;
   fullName: string;
   initials: string;
   avatarUrl?: string;
@@ -74,6 +80,8 @@ export interface UserProfileDocument extends Document {
 const userProfileSchema = new Schema<UserProfileDocument>(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
+    firstName: { type: String, trim: true },
+    lastName: { type: String, trim: true },
     fullName: { type: String, required: true, trim: true },
     initials: { type: String, required: true, trim: true },
     avatarUrl: { type: String },

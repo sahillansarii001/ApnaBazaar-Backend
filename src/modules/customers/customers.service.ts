@@ -386,7 +386,13 @@ export const customersService = {
       name: { $regex: payload.buildingName.trim(), $options: 'i' },
     }).lean();
 
-    if (payload.isDefault) {
+    const existingAddressCount = await AddressModel.countDocuments({
+      customerId,
+      deletedAt: { $exists: false },
+    });
+    const shouldBeDefault = Boolean(payload.isDefault) || existingAddressCount === 0;
+
+    if (shouldBeDefault) {
       await AddressModel.updateMany({ customerId }, { $set: { isDefault: false } });
     }
 
@@ -406,7 +412,7 @@ export const customersService = {
       latitude,
       longitude,
       deliveryInstructions: payload.deliveryInstructions,
-      isDefault: Boolean(payload.isDefault),
+      isDefault: shouldBeDefault,
     });
   },
 

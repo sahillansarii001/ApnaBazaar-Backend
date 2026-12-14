@@ -116,4 +116,89 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(buildingByPhone.status).toBe(200);
     expect(buildingByPhone.body.data.role).toBe('building-admin');
   });
+
+  it('completes customer dual-OTP signup verification, password confirmation, and optional vs labeled address storage', async () => {
+    const otpRequestRes = await request(app).post('/api/v1/auth/register/otp/request').send({
+      phone: '9845990011',
+      email: 'priya.nair@apnabazaar.local',
+      firstName: 'Priya',
+    });
+    expect(otpRequestRes.status).toBe(200);
+    const { phoneOtp, emailOtp } = otpRequestRes.body.data.devOtpHints as {
+      phoneOtp: string;
+      emailOtp: string;
+    };
+    expect(phoneOtp).toHaveLength(6);
+    expect(emailOtp).toHaveLength(6);
+
+    const wrongOtpRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
+      phone: '9845990011',
+      email: 'priya.nair@apnabazaar.local',
+      phoneOtp: '000000',
+      emailOtp,
+    });
+    expect(wrongOtpRes.status).toBe(401);
+
+    const verifiedRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
+      phone: '9845990011',
+      email: 'priya.nair@apnabazaar.local',
+      phoneOtp,
+      emailOtp,
+    });
+    expect(verifiedRes.status).toBe(200);
+    const verificationToken = verifiedRes.body.data.registrationVerificationToken as string;
+
+    const mismatchPasswordRes = await request(app).post('/api/v1/auth/register').send({
+      firstName: 'Priya',
+      lastName: 'Nair',
+      phone: '9845990011',
+      email: 'priya.nair@apnabazaar.local',
+      password: 'Password123!',
+      confirmPassword: 'Mismatch123!',
+      role: 'customer',
+      registrationVerificationToken: verificationToken,
+    });
+    expect(mismatchPasswordRes.status).toBe(400);
+
+    // Optional delivery address skipped during signup
+    const createdWithoutAddress = await request(app).post('/api/v1/auth/register').send({
+      firstName: 'Priya',
+      lastName: 'Nair',
+      phone: '9845990011',
+      email: 'priya.nair@apnabazaar.local',
+      password: 'Password123!',
+      confirmPassword: 'Password123!',
+      role: 'customer',
+      registrationVerificationToken: verificationToken,
+    });
+    expect(createdWithoutAddress.status).toBe(201);
+    expect(createdWithoutAddress.body.data.hasSavedAddress).toBe(false);
+
+    const customerToken = createdWithoutAddress.body.data.token as string;
+    const reverseGeoRes = await request(app).get(
+      '/api/v1/customers/maps/reverse-geocode?lat=12.9716&lng=77.6412'
+    );
+    expect(reverseGeoRes.status).toBe(200);
+    expect(reverseGeoRes.body.data.pinCode).toBe('560038');
+
+    // Customer adds labeled address later before checkout (e.g. Hotel or custom Other label)
+    const addHotelAddress = await request(app)
+      .post('/api/v1/customers/addresses')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({
+        label: 'Hotel',
+        name: 'Priya Nair',
+        phoneNumber: '9845990011',
+        flatNumber: 'Room 304',
+        buildingName: 'The Chancery Hotel',
+        street: reverseGeoRes.body.data.street,
+        area: reverseGeoRes.body.data.area,
+        city: reverseGeoRes.body.data.city,
+        state: reverseGeoRes.body.data.state,
+        pinCode: reverseGeoRes.body.data.pinCode,
+      });
+    expect(addHotelAddress.status).toBe(201);
+    expect(addHotelAddress.body.data.label).toBe('Hotel');
+    expect(addHotelAddress.body.data.isDefault).toBe(true);
+  });
 });

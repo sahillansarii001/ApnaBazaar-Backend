@@ -18,6 +18,18 @@ export const openApiSpec = {
   },
   security: [{ bearerAuth: [] }],
   paths: {
+    '/auth/register/otp/request': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Generate and dispatch separate 6-digit OTPs for phone and email registration verification',
+      },
+    },
+    '/auth/register/otp/verify': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Verify both phone and email OTPs and return a signed registration verification token',
+      },
+    },
     '/auth/register': {
       post: {
         tags: ['Auth'],
@@ -38,6 +50,12 @@ export const openApiSpec = {
       patch: { tags: ['Users'], summary: 'Update profile metadata' },
     },
     '/customers/catalog': { get: { tags: ['Customers'], summary: 'Fetch hydrated customer marketplace catalog' } },
+    '/customers/maps/reverse-geocode': {
+      get: {
+        tags: ['Customers'],
+        summary: 'Reverse-geocode GPS coordinates into structured street, area, city, state, and PIN code',
+      },
+    },
     '/customers/addresses': {
       get: { tags: ['Customers'], summary: 'List customer delivery addresses' },
       post: { tags: ['Customers'], summary: 'Create delivery address with geocoding' },
