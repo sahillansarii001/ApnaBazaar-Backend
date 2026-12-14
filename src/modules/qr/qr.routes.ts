@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   authenticate,
   getPrincipal,
+  requireApprovedPartnerAccount,
   requireRoles,
 } from '@/middleware/authMiddleware';
 import { validateBody } from '@/middleware/validateMiddleware';
@@ -24,7 +25,7 @@ const verifyQrSchema = z.object({
 
 export const qrRouter = Router();
 
-qrRouter.use(authenticate);
+qrRouter.use(authenticate, requireApprovedPartnerAccount);
 
 qrRouter.post(
   '/package/:packageId/issue',

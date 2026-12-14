@@ -74,6 +74,7 @@ Key relationships:
 
 - `authenticate` (`src/middleware/authMiddleware.ts`) extracts Bearer JWTs, verifies Supabase or local JWT signatures, loads the MongoDB `User` + `UserRoleAssignment`, blocks suspended/blocked accounts, and attaches `AuthenticatedPrincipal`.
 - `requireRoles(...)` restricts route handlers by active backend-verified role (`CUSTOMER`, `VENDOR`, `DELIVERY_PARTNER`, `BUILDING_ADMIN`, `SUPER_ADMIN`). Client-submitted role headers or body fields never override database roles on protected resources.
+- `requireApprovedPartnerAccount` (`src/middleware/authMiddleware.ts`) blocks `VENDOR` and `DELIVERY_PARTNER` requests across `/vendors/*`, `/delivery/*`, `/inventory/*`, `/products/*` writes, `/shops/me/*`, `/groups/*` campaign actions, and `/qr/*` (returning HTTP `403`) until Super Admin approves their account (`approvalStatus === 'APPROVED'`). `socketGateway.ts` likewise withholds operational `shop:*` and `delivery:*` rooms until approved.
 - Sensitive endpoints (`admin`, `vendors`, `buildings`, `delivery`, `qr`) verify resource ownership (`vendorId`, `shopId`, `buildingId`, `partnerId`) before mutations.
 
 ## 7. Core Business Logic & Workflows
@@ -156,7 +157,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/modules/analytics/analytics.routes.ts`: Revenue, GMV chart, group-buy adoption ratio, and top shop analytics routes.
 - `src/modules/announcements/announcements.routes.ts`: Society notice creation, update, deletion, and resident broadcast listing routes.
 - `src/modules/auth/auth.routes.ts`: Auth HTTP endpoints (`/register`, `/register/otp/request`, `/register/otp/verify`, `/digilocker/*`, `/login`, `/otp/*`, `/me`, `/logout`).
-- `src/modules/auth/auth.service.ts`: Password hashing, email signup OTP verification (via Resend, with optional WhatsApp phone OTP gated behind `REQUIRE_PHONE_SIGNUP_OTP=true`) issuing signed `SIGNUP_VERIFIED` tokens, DigiLocker Aadhaar eKYC linking (`DeliveryPartnerDocument`), Building Admin society + optional scale/photo onboarding (`PENDING` Super Admin review), first/last name & optional/labeled address onboarding, email/phone identifier lookup, server role resolution, and JWT session issuance.
+- `src/modules/auth/auth.service.ts`: Password hashing, email signup OTP verification (via Resend, with optional WhatsApp phone OTP gated behind `REQUIRE_PHONE_SIGNUP_OTP=true`) issuing signed `SIGNUP_VERIFIED` tokens, DigiLocker Aadhaar eKYC linking (`DeliveryPartnerDocument`), Building Admin society + optional scale/photo onboarding (`PENDING` Super Admin review), first/last name & optional/labeled address onboarding, email/phone identifier lookup, server role resolution, `approvalStatus` hydration on sessions, and JWT session issuance.
 - `src/modules/buildings/buildings.routes.ts`: Building profile, dashboard, floors, flats, delivery slots, and floor overview HTTP endpoints.
 - `src/modules/buildings/buildings.service.ts`: Building administration service enforcing flat capacity limits, returning uploaded building photo, declared floor/flat counts, and approval status, and privacy-safe floor delivery aggregation.
 - `src/modules/cart/cart.routes.ts`: Cart retrieval, item mutation, coupon validation, and shop grouping routes.

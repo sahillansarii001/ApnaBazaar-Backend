@@ -58,7 +58,11 @@ export function initializeSocketGateway(httpServer: HttpServer): SocketIOServer 
 
     await socket.join(`user:${principal.userId}`);
 
-    if (principal.activeRole === 'VENDOR' && principal.vendorId) {
+    if (
+      principal.activeRole === 'VENDOR' &&
+      principal.vendorId &&
+      principal.approvalStatus === 'APPROVED'
+    ) {
       const vendorShops = await ShopModel.find({
         vendorId: principal.vendorId,
         deletedAt: { $exists: false },
@@ -71,7 +75,11 @@ export function initializeSocketGateway(httpServer: HttpServer): SocketIOServer 
       }
     }
 
-    if (principal.activeRole === 'DELIVERY_PARTNER' && principal.deliveryPartnerId) {
+    if (
+      principal.activeRole === 'DELIVERY_PARTNER' &&
+      principal.deliveryPartnerId &&
+      principal.approvalStatus === 'APPROVED'
+    ) {
       await socket.join(`delivery:${principal.deliveryPartnerId}`);
     }
 

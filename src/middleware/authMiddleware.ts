@@ -1,11 +1,12 @@
 import type { NextFunction, Request, Response } from 'express';
-import type { RoleType } from '@/constants/domainRules';
+import type { ApprovalStatus, RoleType } from '@/constants/domainRules';
 import { verifySupabaseOrAppToken } from '@/integrations/supabase/supabaseAuthAdapter';
 import {
   AdminModel,
   BuildingAdminModel,
   CustomerModel,
   DeliveryPartnerModel,
+  ShopModel,
   UserModel,
   UserProfileModel,
   UserRoleAssignmentModel,
@@ -57,6 +58,21 @@ async function resolvePrincipalFromToken(token: string): Promise<AuthenticatedPr
   const activeRole: RoleType =
     claimedRole && assignedRoles.includes(claimedRole) ? claimedRole : user.primaryRole;
 
+  let approvalStatus: ApprovalStatus | undefined;
+  if (activeRole === 'VENDOR' && vendor) {
+    const ownedShop = await ShopModel.findOne({
+      vendorId: vendor._id,
+      deletedAt: { $exists: false },
+    })
+      .select('approvalStatus isSuspended')
+      .lean();
+    approvalStatus = ownedShop?.isSuspended
+      ? 'REJECTED'
+      : (ownedShop?.approvalStatus ?? vendor.approvalStatus);
+  } else if (activeRole === 'DELIVERY_PARTNER' && partner) {
+    approvalStatus = partner.verificationStatus;
+  }
+
   return {
     userId: String(user._id),
     phone: user.phone,
@@ -65,6 +81,7 @@ async function resolvePrincipalFromToken(token: string): Promise<AuthenticatedPr
     roles: assignedRoles,
     activeRole,
     accountStatus: user.accountStatus,
+    approvalStatus,
     customerId: customer ? String(customer._id) : undefined,
     vendorId: vendor ? String(vendor._id) : undefined,
     deliveryPartnerId: partner ? String(partner._id) : undefined,
@@ -159,6 +176,31 @@ export function requireRoles(...allowedRoles: RoleType[]) {
 
     next();
   };
+}
+
+export function requireApprovedPartnerAccount(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): void {
+  const principal = getPrincipal(req);
+  if (
+    (principal.activeRole === 'VENDOR' ||
+      principal.activeRole === 'DELIVERY_PARTNER') &&
+    principal.approvalStatus !== 'APPROVED'
+  ) {
+    const roleLabel =
+      principal.activeRole === 'VENDOR' ? 'Vendor shop' : 'Delivery partner';
+    const message =
+      principal.approvalStatus === 'REJECTED'
+        ? `${roleLabel} application was rejected by Super Admin.`
+        : principal.approvalStatus === 'DOCS_REQUESTED'
+          ? `${roleLabel} verification requires updated documents before Super Admin approval.`
+          : `${roleLabel} account cannot be used until Super Admin approves your application.`;
+    next(new ForbiddenError(message));
+    return;
+  }
+  next();
 }
 
 export function getPrincipal(req: Request): AuthenticatedPrincipal {

@@ -4,6 +4,7 @@ import {
   authenticate,
   getPrincipal,
   optionalAuthenticate,
+  requireApprovedPartnerAccount,
   requireRoles,
 } from '@/middleware/authMiddleware';
 import { validateBody } from '@/middleware/validateMiddleware';
@@ -109,6 +110,7 @@ productsRouter.post(
   '/',
   authenticate,
   requireRoles('VENDOR'),
+  requireApprovedPartnerAccount,
   validateBody(createProductSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
@@ -126,6 +128,7 @@ productsRouter.patch(
   '/:productId',
   authenticate,
   requireRoles('VENDOR'),
+  requireApprovedPartnerAccount,
   validateBody(updateProductSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
@@ -144,6 +147,7 @@ productsRouter.delete(
   '/:productId',
   authenticate,
   requireRoles('VENDOR'),
+  requireApprovedPartnerAccount,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
     const archived = await productsService.archiveVendorProduct(

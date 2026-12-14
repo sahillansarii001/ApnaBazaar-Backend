@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   authenticate,
   getPrincipal,
+  requireApprovedPartnerAccount,
   requireRoles,
 } from '@/middleware/authMiddleware';
 import { validateBody } from '@/middleware/validateMiddleware';
@@ -25,7 +26,7 @@ const toggleShopOpenSchema = z.object({
 
 export const vendorsRouter = Router();
 
-vendorsRouter.use(authenticate, requireRoles('VENDOR'));
+vendorsRouter.use(authenticate, requireRoles('VENDOR'), requireApprovedPartnerAccount);
 
 vendorsRouter.get(
   '/dashboard',

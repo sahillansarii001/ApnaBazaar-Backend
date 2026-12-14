@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { createApp } from '@/app';
+import { DeliveryPartnerModel } from '@/models';
 
 const app = createApp();
 
@@ -267,8 +268,15 @@ describe('Authentication, RBAC & Account Controls', () => {
 
     expect(vendorRegRes.status).toBe(201);
     expect(vendorRegRes.body.data.role).toBe('vendor');
+    expect(vendorRegRes.body.data.approvalStatus).toBe('PENDING');
     expect(vendorRegRes.body.data.fullName).toBe('Kiran Desai');
     expect(vendorRegRes.body.data.buildingName).toContain('Lakshmi Arcade');
+
+    const vendorToken = vendorRegRes.body.data.token as string;
+    const blockedVendorDash = await request(app)
+      .get('/api/v1/vendors/dashboard')
+      .set('Authorization', `Bearer ${vendorToken}`);
+    expect(blockedVendorDash.status).toBe(403);
   });
 
   it('completes delivery partner DigiLocker Aadhaar KYC then email OTP signup', async () => {
@@ -328,7 +336,49 @@ describe('Authentication, RBAC & Account Controls', () => {
     });
     expect(riderRegRes.status).toBe(201);
     expect(riderRegRes.body.data.role).toBe('delivery');
+    expect(riderRegRes.body.data.approvalStatus).toBe('PENDING');
     expect(riderRegRes.body.data.fullName).toBe('Rohan Sharma');
+
+    const riderToken = riderRegRes.body.data.token as string;
+    const blockedRiderWorkspace = await request(app)
+      .get('/api/v1/delivery/workspace')
+      .set('Authorization', `Bearer ${riderToken}`);
+    expect(blockedRiderWorkspace.status).toBe(403);
+
+    const blockedDutyToggle = await request(app)
+      .patch('/api/v1/delivery/duty-status')
+      .set('Authorization', `Bearer ${riderToken}`)
+      .send({ isOnline: true });
+    expect(blockedDutyToggle.status).toBe(403);
+
+    const adminLoginRes = await request(app).post('/api/v1/auth/login').send({
+      phone: '8041200100',
+      password: 'ApnaBazaar@2026',
+    });
+    expect(adminLoginRes.status).toBe(200);
+    const adminToken = adminLoginRes.body.data.token as string;
+
+    const riderRecord = await DeliveryPartnerModel.findById(
+      (await DeliveryPartnerModel.findOne({ userId: riderRegRes.body.data.id }).lean())?._id
+    ).lean();
+    expect(riderRecord).toBeTruthy();
+
+    const approveRiderRes = await request(app)
+      .patch(`/api/v1/admin/delivery-partners/${String(riderRecord!._id)}/verification`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ decision: 'APPROVED' });
+    expect(approveRiderRes.status).toBe(200);
+
+    const refreshedSessionRes = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${riderToken}`);
+    expect(refreshedSessionRes.status).toBe(200);
+    expect(refreshedSessionRes.body.data.approvalStatus).toBe('APPROVED');
+
+    const allowedRiderWorkspace = await request(app)
+      .get('/api/v1/delivery/workspace')
+      .set('Authorization', `Bearer ${riderToken}`);
+    expect(allowedRiderWorkspace.status).toBe(200);
   });
 
   it('completes building admin email-OTP signup with society details, GPS/PIN address, optional scale/photo, and manual approval pending state', async () => {

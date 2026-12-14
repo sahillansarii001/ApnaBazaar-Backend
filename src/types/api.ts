@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import type { AccountStatus, RoleType } from '@/constants/domainRules';
+import type { AccountStatus, ApprovalStatus, RoleType } from '@/constants/domainRules';
 
 export interface PaginationMeta {
   page: number;
@@ -32,6 +32,7 @@ export interface AuthenticatedPrincipal {
   roles: RoleType[];
   activeRole: RoleType;
   accountStatus: AccountStatus;
+  approvalStatus?: ApprovalStatus;
   customerId?: string;
   vendorId?: string;
   deliveryPartnerId?: string;

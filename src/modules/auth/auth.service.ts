@@ -6,6 +6,7 @@ import { env, integrationFlags } from '@/config/env';
 import {
   CLIENT_SLUG_TO_ROLE_ENUM,
   ROLE_ENUM_TO_CLIENT_SLUG,
+  type ApprovalStatus,
   type ClientRoleSlug,
   type RoleType,
 } from '@/constants/domainRules';
@@ -78,6 +79,7 @@ const OtpChallengeModel =
 export interface ClientUserSessionPayload {
   id: string;
   role: ClientRoleSlug;
+  approvalStatus?: ApprovalStatus;
   fullName: string;
   firstName?: string;
   lastName?: string;
@@ -191,6 +193,7 @@ async function buildHydratedSessionPayload(
   let flatLabel = 'Bengaluru Operations';
   let addressLine = 'Central Operations Control';
   let hasSavedAddress = true;
+  let approvalStatus: ApprovalStatus | undefined;
 
   if (activeRole === 'CUSTOMER' && customer) {
     const defaultAddress = await AddressModel.findOne({
@@ -207,10 +210,14 @@ async function buildHydratedSessionPayload(
     addressLine = defaultAddress?.street ?? 'Bengaluru Delivery Zone';
   } else if (activeRole === 'VENDOR' && vendor) {
     const shop = await ShopModel.findOne({ vendorId: vendor._id }).lean();
+    approvalStatus = shop?.isSuspended
+      ? 'REJECTED'
+      : (shop?.approvalStatus ?? vendor.approvalStatus);
     buildingName = shop?.addressLine ?? 'Indiranagar, Bengaluru';
     flatLabel = shop?.area ?? 'Indiranagar';
     addressLine = shop?.addressLine ?? 'Local Kirana Shop';
   } else if (activeRole === 'DELIVERY_PARTNER' && partner) {
+    approvalStatus = partner.verificationStatus;
     buildingName = partner.zone;
     flatLabel = `Partner ID • ${partner.partnerCode}`;
     addressLine = partner.zone;
@@ -225,6 +232,7 @@ async function buildHydratedSessionPayload(
   return {
     id: String(user._id),
     role: ROLE_ENUM_TO_CLIENT_SLUG[activeRole],
+    ...(approvalStatus ? { approvalStatus } : {}),
     fullName: profile?.fullName ?? 'Apna Bazaar User',
     firstName: profile?.firstName ?? nameTokens[0],
     lastName: profile?.lastName ?? (nameTokens.length > 1 ? nameTokens.slice(1).join(' ') : ''),

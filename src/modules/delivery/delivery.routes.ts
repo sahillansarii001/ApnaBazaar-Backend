@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   authenticate,
   getPrincipal,
+  requireApprovedPartnerAccount,
   requireRoles,
 } from '@/middleware/authMiddleware';
 import { validateBody } from '@/middleware/validateMiddleware';
@@ -34,7 +35,11 @@ const completeSchema = z.object({
 
 export const deliveryRouter = Router();
 
-deliveryRouter.use(authenticate, requireRoles('DELIVERY_PARTNER'));
+deliveryRouter.use(
+  authenticate,
+  requireRoles('DELIVERY_PARTNER'),
+  requireApprovedPartnerAccount
+);
 
 deliveryRouter.get(
   '/workspace',

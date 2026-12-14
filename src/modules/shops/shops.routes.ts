@@ -4,6 +4,7 @@ import { calculateHaversineKm } from '@/integrations/maps/googleMapsAdapter';
 import {
   authenticate,
   getPrincipal,
+  requireApprovedPartnerAccount,
   requireRoles,
 } from '@/middleware/authMiddleware';
 import { validateBody } from '@/middleware/validateMiddleware';
@@ -168,6 +169,7 @@ shopsRouter.patch(
   '/me/profile',
   authenticate,
   requireRoles('VENDOR'),
+  requireApprovedPartnerAccount,
   validateBody(updateShopSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
@@ -189,6 +191,7 @@ shopsRouter.put(
   '/me/operating-hours',
   authenticate,
   requireRoles('VENDOR'),
+  requireApprovedPartnerAccount,
   validateBody(operatingHoursSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
@@ -209,6 +212,7 @@ shopsRouter.post(
   '/me/documents',
   authenticate,
   requireRoles('VENDOR'),
+  requireApprovedPartnerAccount,
   validateBody(submitDocumentSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);

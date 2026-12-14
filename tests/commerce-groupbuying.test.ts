@@ -22,6 +22,11 @@ describe('Vendor Approval, Inventory, Group Buying, Multi-Shop Checkout & Paymen
     const pendingVendorToken = await signInAs('9900188421', 'vendor');
     const adminToken = await signInAs('8041200100', 'super-admin');
 
+    const blockedVendorDash = await request(app)
+      .get('/api/v1/vendors/dashboard')
+      .set('Authorization', `Bearer ${pendingVendorToken}`);
+    expect(blockedVendorDash.status).toBe(403);
+
     const blockedCreate = await request(app)
       .post('/api/v1/products')
       .set('Authorization', `Bearer ${pendingVendorToken}`)
@@ -43,6 +48,11 @@ describe('Vendor Approval, Inventory, Group Buying, Multi-Shop Checkout & Paymen
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ decision: 'approved' });
     expect(approveRes.status).toBe(200);
+
+    const allowedVendorDash = await request(app)
+      .get('/api/v1/vendors/dashboard')
+      .set('Authorization', `Bearer ${pendingVendorToken}`);
+    expect(allowedVendorDash.status).toBe(200);
 
     const allowedCreate = await request(app)
       .post('/api/v1/products')

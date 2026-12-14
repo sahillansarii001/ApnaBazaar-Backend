@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   authenticate,
   getPrincipal,
+  requireApprovedPartnerAccount,
   requireRoles,
 } from '@/middleware/authMiddleware';
 import { validateBody } from '@/middleware/validateMiddleware';
@@ -25,7 +26,7 @@ const adjustInventorySchema = z.object({
 
 export const inventoryRouter = Router();
 
-inventoryRouter.use(authenticate, requireRoles('VENDOR'));
+inventoryRouter.use(authenticate, requireRoles('VENDOR'), requireApprovedPartnerAccount);
 
 inventoryRouter.get(
   '/low-stock',

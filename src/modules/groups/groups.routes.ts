@@ -4,6 +4,7 @@ import {
   authenticate,
   getPrincipal,
   optionalAuthenticate,
+  requireApprovedPartnerAccount,
   requireRoles,
 } from '@/middleware/authMiddleware';
 import { validateBody } from '@/middleware/validateMiddleware';
@@ -120,6 +121,7 @@ groupsRouter.post(
   '/',
   authenticate,
   requireRoles('CUSTOMER', 'VENDOR'),
+  requireApprovedPartnerAccount,
   validateBody(createGroupDealSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
@@ -201,6 +203,7 @@ groupsRouter.post(
   '/:dealId/complete',
   authenticate,
   requireRoles('VENDOR', 'SUPER_ADMIN'),
+  requireApprovedPartnerAccount,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
     const result = await groupsService.completeCampaign(
@@ -215,6 +218,7 @@ groupsRouter.post(
   '/:dealId/cancel',
   authenticate,
   requireRoles('CUSTOMER', 'VENDOR', 'SUPER_ADMIN'),
+  requireApprovedPartnerAccount,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
     const result = await groupsService.cancelCampaign(

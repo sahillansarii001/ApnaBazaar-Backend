@@ -1,6 +1,11 @@
 import request from 'supertest';
 import { createApp } from '@/app';
-import { DeliveryAssignmentModel, DeliveryPackageModel, ShopModel } from '@/models';
+import {
+  DeliveryAssignmentModel,
+  DeliveryPackageModel,
+  DeliveryPartnerModel,
+  ShopModel,
+} from '@/models';
 
 const app = createApp();
 
@@ -20,14 +25,38 @@ describe('Delivery Assignment Lock, Cryptographic QR Verification, Buildings & R
     const vendorToken = await signInAs('9845122334', 'vendor');
     const customerToken = await signInAs('9845012345', 'customer');
 
-    // Second delivery partner registered and approved
-    await request(app).post('/api/v1/auth/register').send({
+    // Second delivery partner registered — blocked before Super Admin approval
+    const rajuRegRes = await request(app).post('/api/v1/auth/register').send({
       fullName: 'Raju Rider',
       phone: '9880477699',
       password: 'ApnaBazaar@2026',
       role: 'delivery',
     });
+    expect(rajuRegRes.status).toBe(201);
+    expect(rajuRegRes.body.data.approvalStatus).toBe('PENDING');
     const rajuToken = await signInAs('9880477699', 'delivery');
+
+    const blockedRajuWorkspace = await request(app)
+      .get('/api/v1/delivery/workspace')
+      .set('Authorization', `Bearer ${rajuToken}`);
+    expect(blockedRajuWorkspace.status).toBe(403);
+
+    const adminToken = await signInAs('8041200100', 'super-admin');
+    const rajuPartner = await DeliveryPartnerModel.findOne({
+      userId: rajuRegRes.body.data.id,
+    }).lean();
+    expect(rajuPartner).toBeTruthy();
+
+    const approveRajuRes = await request(app)
+      .patch(`/api/v1/admin/delivery-partners/${String(rajuPartner!._id)}/verification`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ decision: 'APPROVED' });
+    expect(approveRajuRes.status).toBe(200);
+
+    const allowedRajuWorkspace = await request(app)
+      .get('/api/v1/delivery/workspace')
+      .set('Authorization', `Bearer ${rajuToken}`);
+    expect(allowedRajuWorkspace.status).toBe(200);
 
     const pkg2 = await DeliveryPackageModel.findOne({ packageCode: 'PKG-8492-02' }).lean();
     expect(pkg2).toBeTruthy();
