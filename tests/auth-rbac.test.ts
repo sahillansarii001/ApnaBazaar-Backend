@@ -183,6 +183,20 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(reverseGeoRes.status).toBe(200);
     expect(reverseGeoRes.body.data.pinCode).toBe('560038');
 
+    const pinLookupRes = await request(app).get(
+      '/api/v1/customers/maps/pincode?pinCode=560038'
+    );
+    expect(pinLookupRes.status).toBe(200);
+    expect(pinLookupRes.body.data.found).toBe(true);
+    expect(pinLookupRes.body.data.area).toBe('Indiranagar');
+    expect(pinLookupRes.body.data.city).toBe('Bengaluru');
+    expect(pinLookupRes.body.data.state).toBe('Karnataka');
+
+    const invalidPinRes = await request(app).get(
+      '/api/v1/customers/maps/pincode?pinCode=123'
+    );
+    expect(invalidPinRes.status).toBe(400);
+
     // Customer adds labeled address later before checkout (e.g. Hotel or custom Other label)
     const addHotelAddress = await request(app)
       .post('/api/v1/customers/addresses')

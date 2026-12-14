@@ -62,6 +62,15 @@ customersRouter.get(
 );
 
 customersRouter.get(
+  '/maps/pincode',
+  asyncHandler(async (req, res: Response) => {
+    const pinCode = String(req.query.pinCode ?? '').trim();
+    const result = await customersService.lookupPinCode(pinCode);
+    sendSuccess(res, result, 'PIN code details fetched');
+  })
+);
+
+customersRouter.get(
   '/maps/serviceability',
   asyncHandler(async (req, res: Response) => {
     const result = await customersService.checkLocationServiceability({

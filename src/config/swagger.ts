@@ -56,6 +56,12 @@ export const openApiSpec = {
         summary: 'Reverse-geocode GPS coordinates into structured street, area, city, state, and PIN code',
       },
     },
+    '/customers/maps/pincode': {
+      get: {
+        tags: ['Customers'],
+        summary: 'Resolve Indian 6-digit PIN code into area suggestions, city, and state',
+      },
+    },
     '/customers/addresses': {
       get: { tags: ['Customers'], summary: 'List customer delivery addresses' },
       post: { tags: ['Customers'], summary: 'Create delivery address with geocoding' },

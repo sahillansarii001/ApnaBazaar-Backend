@@ -1,6 +1,7 @@
 import {
   calculateHaversineKm,
   geocodeAddress,
+  lookupIndianPinCode,
   reverseGeocodeCoordinates,
 } from '@/integrations/maps/googleMapsAdapter';
 import {
@@ -527,4 +528,11 @@ export const customersService = {
 
   reverseGeocode: reverseGeocodeCoordinates,
   geocodeAddress,
+  lookupPinCode(pinCode: string) {
+    const clean = pinCode.replace(/\D/g, '');
+    if (clean.length !== 6) {
+      throw new BadRequestError('Enter a valid 6-digit PIN code');
+    }
+    return lookupIndianPinCode(clean);
+  },
 };

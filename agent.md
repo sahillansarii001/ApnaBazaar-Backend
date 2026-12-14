@@ -134,7 +134,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 
 ### External Service Adapters (`src/integrations/`)
 - `src/integrations/cloudinary/cloudinaryAdapter.ts`: Cloudinary signed uploader handling public assets vs. authenticated private KYC documents.
-- `src/integrations/maps/googleMapsAdapter.ts`: Google Maps forward/reverse geocoding (`reverseGeocodeCoordinates` returning structured street, area, city, state, PIN code) with OpenStreetMap Nominatim and deterministic Indiranagar fallback, plus distance computation.
+- `src/integrations/maps/googleMapsAdapter.ts`: Google Maps forward/reverse geocoding (`reverseGeocodeCoordinates` returning structured street, area, city, state, PIN code) and Indian PIN code lookup (`lookupIndianPinCode` via India Post API, Google Maps, and fallback directory), plus distance computation.
 - `src/integrations/messaging/notificationChannelsAdapter.ts`: Multi-channel notification dispatcher bridging Firebase FCM push, Resend transactional email (`dispatchEmailNotification`), and Meta WhatsApp Business Cloud API (`dispatchWhatsAppOtp`, `dispatchWhatsAppMessage`).
 - `src/integrations/razorpay/razorpayAdapter.ts`: Razorpay order creation, HMAC signature verification, webhook verification, refunds, and sandbox authorization helper.
 - `src/integrations/supabase/supabaseAuthAdapter.ts`: Supabase Auth verification adapter using `@supabase/supabase-js` `getUser` and HS256 JWT fallback without ESM loader issues.
@@ -163,7 +163,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/modules/categories/categories.routes.ts`: Grocery category listing and admin category management routes.
 - `src/modules/coupons/coupons.routes.ts`: Promo code validation and Super Admin coupon management routes.
 - `src/modules/coupons/coupons.service.ts`: Coupon eligibility, expiry, minimum-spend, and single-user redemption checks.
-- `src/modules/customers/customers.routes.ts`: Customer personalized catalog, address book, wishlist, and serviceability check endpoints.
+- `src/modules/customers/customers.routes.ts`: Customer personalized catalog, address book, geocoding/PIN lookup (`/maps/reverse-geocode`, `/maps/pincode`), wishlist, and serviceability check endpoints.
 - `src/modules/customers/customers.service.ts`: Maps customer catalog, shops, active group deals, and order history to mobile app contracts.
 - `src/modules/delivery/delivery.routes.ts`: Delivery workspace, duty toggle, location update, assignment claim/accept/reject, completion, and payout routes.
 - `src/modules/delivery/delivery.service.ts`: Atomic single-rider claim locks, distance calculation, QR completion enforcement, and rider earning ledger updates.
