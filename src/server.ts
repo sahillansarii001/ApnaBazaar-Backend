@@ -7,7 +7,6 @@ import { logger } from '@/config/logger';
 import { closeQueues, initializeQueues } from '@/jobs/queueManager';
 import { groupsService } from '@/modules/groups/groups.service';
 import { notificationsService } from '@/modules/notifications/notifications.service';
-import { seedDatabase } from '@/seeds/seedDatabase';
 import {
   closeSocketGateway,
   initializeSocketGateway,
@@ -56,10 +55,6 @@ function bindHttpServer(httpServer: http.Server, port: number): Promise<void> {
 
 async function startServer(): Promise<void> {
   await connectDatabase();
-
-  if (env.NODE_ENV === 'development') {
-    await seedDatabase();
-  }
 
   const app = createApp();
   const httpServer = http.createServer(app);
