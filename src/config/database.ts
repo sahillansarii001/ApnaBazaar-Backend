@@ -36,7 +36,7 @@ function describeConnectionFailure(error: unknown): string {
     return 'MongoDB Atlas rejected TLS handshake. Ensure your current public IP or 0.0.0.0/0 is active in Atlas Network Access and the cluster is unpaused.';
   }
   if (details.includes('ECONNREFUSED') || details.includes('ENOTFOUND')) {
-    return 'Database host is unreachable or DNS lookup failed.';
+    return 'Database host (127.0.0.1:27017) is unreachable. Please start MongoDB locally (run "mongod" or "net start MongoDB") or configure DATABASE_URL in Server/.env to a valid MongoDB Atlas connection string.';
   }
   if (details.toLowerCase().includes('authentication failed')) {
     return 'MongoDB authentication failed. Verify database username and password in DATABASE_URL.';
@@ -92,13 +92,25 @@ export async function connectDatabase(mongoUri = env.DATABASE_URL): Promise<void
     return;
   }
 
+  const primaryTarget = mongoUri.includes('localhost')
+    ? mongoUri.replace('localhost', '127.0.0.1')
+    : mongoUri;
+
   try {
-    await openMongooseConnection(mongoUri, 'primary');
+    await openMongooseConnection(primaryTarget, 'primary');
   } catch (primaryError) {
     const reason = describeConnectionFailure(primaryError);
+
+    if (mongoUri !== primaryTarget) {
+      try {
+        await disconnectDatabase();
+        await openMongooseConnection(mongoUri, 'primary');
+        return;
+      } catch {}
+    }
+
     const canUseDevFallback =
       env.NODE_ENV === 'development' &&
-      mongoUri === env.DATABASE_URL &&
       Boolean(env.DATABASE_FALLBACK_URL);
 
     if (!canUseDevFallback) {
