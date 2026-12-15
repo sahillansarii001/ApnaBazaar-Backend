@@ -1,14 +1,20 @@
 import type { OrderStatus } from '@/constants/domainRules';
 import {
   CategoryModel,
+  DeliveryAssignmentModel,
+  DeliveryPackageModel,
+  DeliveryStatusHistoryModel,
+  DeliveryStopModel,
   GroupCampaignModel,
   GroupDiscountTierModel,
   GroupParticipantModel,
   InventoryModel,
+  InventoryMovementModel,
   OrderItemModel,
   OrderModel,
   OrderStatusHistoryModel,
   ProductModel,
+  QRTokenModel,
   ShopModel,
   ShopOrderModel,
   UserModel,
@@ -19,6 +25,7 @@ import {
 import { notificationsService } from '@/modules/notifications/notifications.service';
 import { emitSocketEvent } from '@/sockets/socketGateway';
 import { ForbiddenError, NotFoundError } from '@/utils/errors';
+import { roundRupees } from '@/utils/money';
 
 const ORDER_TO_VENDOR_STATUS: Record<string, 'new' | 'preparing' | 'ready' | 'done'> = {
   PENDING_PAYMENT: 'new',
@@ -285,9 +292,48 @@ export const vendorsService = {
     shopOrder.status = nextOrderStatus;
     await shopOrder.save();
 
-    await OrderModel.findByIdAndUpdate(shopOrder.orderId, {
-      $set: { overallStatus: nextOrderStatus },
-    });
+    const siblingOrders = await ShopOrderModel.find({
+      orderId: shopOrder.orderId,
+      status: { $ne: 'CANCELLED' },
+    }).lean();
+
+    const currentParentOrder = await OrderModel.findById(shopOrder.orderId)
+      .populate('customerId')
+      .lean();
+    const deliveryLockedStatuses = new Set([
+      'ASSIGNED_FOR_DELIVERY',
+      'PICKED_UP',
+      'OUT_FOR_DELIVERY',
+      'DELIVERED',
+    ]);
+
+    let aggregateOrderStatus: OrderStatus = nextOrderStatus;
+    if (
+      currentParentOrder &&
+      !deliveryLockedStatuses.has(currentParentOrder.overallStatus) &&
+      siblingOrders.length > 0
+    ) {
+      const allReadyOrFurther = siblingOrders.every((so) =>
+        ['READY_FOR_PICKUP', 'ASSIGNED_FOR_DELIVERY', 'PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED'].includes(
+          so.status
+        )
+      );
+      if (allReadyOrFurther) {
+        aggregateOrderStatus = 'READY_FOR_PICKUP';
+      } else if (
+        siblingOrders.some((so) =>
+          ['PREPARING', 'ACCEPTED', 'READY_FOR_PICKUP'].includes(so.status)
+        )
+      ) {
+        aggregateOrderStatus = 'PREPARING';
+      }
+
+      await OrderModel.findByIdAndUpdate(shopOrder.orderId, {
+        $set: { overallStatus: aggregateOrderStatus },
+      });
+    } else if (currentParentOrder) {
+      aggregateOrderStatus = currentParentOrder.overallStatus;
+    }
 
     await OrderStatusHistoryModel.create({
       orderId: shopOrder.orderId,
@@ -297,25 +343,48 @@ export const vendorsService = {
       changedByUserId: params.actorUserId,
     });
 
-    const parentOrder = await OrderModel.findById(shopOrder.orderId)
-      .populate('customerId')
-      .lean();
-    const customer = parentOrder?.customerId as unknown as { userId?: unknown } | undefined;
+    const customer = currentParentOrder?.customerId as unknown as
+      | { userId?: unknown }
+      | undefined;
 
     if (customer?.userId) {
       await notificationsService.createAndQueue({
         userId: String(customer.userId),
-        title: `Order ${parentOrder?.orderNumber ?? ''} updated`,
+        title: `Order ${currentParentOrder?.orderNumber ?? ''} updated`,
         body: `${shop.name} updated order status to ${nextOrderStatus.replace(/_/g, ' ')}.`,
         category: 'ORDER_UPDATE',
       });
+      emitSocketEvent(`user:${String(customer.userId)}`, 'order:status_updated', {
+        orderId: String(shopOrder.orderId),
+        status: aggregateOrderStatus,
+      });
     }
 
-    emitSocketEvent(`order:${String(shopOrder.orderId)}`, 'order:status_updated', {
+    const assignment = await DeliveryAssignmentModel.findOne({
+      orderId: shopOrder.orderId,
+    }).lean();
+
+    const statusPayload = {
       orderId: String(shopOrder.orderId),
       shopOrderId: String(shopOrder._id),
-      status: nextOrderStatus,
-    });
+      status: aggregateOrderStatus,
+    };
+    emitSocketEvent(`order:${String(shopOrder.orderId)}`, 'order:status_updated', statusPayload);
+    emitSocketEvent('admin:operations', 'order:status_updated', statusPayload);
+    if (assignment?.partnerId) {
+      emitSocketEvent(
+        `delivery:${String(assignment.partnerId)}`,
+        'order:status_updated',
+        statusPayload
+      );
+    }
+    if (assignment?.buildingId) {
+      emitSocketEvent(
+        `building:${String(assignment.buildingId)}`,
+        'building:delivery_updated',
+        statusPayload
+      );
+    }
 
     return shopOrder.toObject();
   },
@@ -338,9 +407,89 @@ export const vendorsService = {
     shopOrder.rejectionReason = params.reason ?? 'Rejected by vendor';
     await shopOrder.save();
 
-    await OrderModel.findByIdAndUpdate(shopOrder.orderId, {
-      $set: { overallStatus: 'CANCELLED' },
+    // Restore stock reserved for rejected items
+    const rejectedItems = await OrderItemModel.find({
+      shopOrderId: shopOrder._id,
+    }).lean();
+    for (const item of rejectedItems) {
+      const inv = await InventoryModel.findOneAndUpdate(
+        { productId: item.productId },
+        { $inc: { stockCount: item.quantity } },
+        { new: true }
+      ).lean();
+      if (inv) {
+        await InventoryMovementModel.create({
+          inventoryId: inv._id,
+          delta: item.quantity,
+          balanceAfter: inv.stockCount,
+          reason: 'VENDOR_REJECTED_RESTOCK',
+          referenceId: String(shopOrder.orderId),
+          actorUserId: params.actorUserId,
+        });
+      }
+    }
+
+    // Reverse pending vendor balance for rejected shop order
+    const vendorDoc = await VendorModel.findById(shop.vendorId);
+    if (vendorDoc) {
+      vendorDoc.pendingSettlement = Math.max(
+        0,
+        roundRupees(vendorDoc.pendingSettlement - shopOrder.netShopAmount)
+      );
+      vendorDoc.totalRevenue = Math.max(
+        0,
+        roundRupees(vendorDoc.totalRevenue - shopOrder.subtotal)
+      );
+      await vendorDoc.save();
+    }
+    await VendorSettlementModel.updateMany(
+      { shopOrderId: shopOrder._id, status: 'PENDING' },
+      {
+        $set: {
+          status: 'ON_HOLD',
+          subtitle: `Rejected by ${shop.name} • Reversed`,
+        },
+      }
+    );
+
+    const remainingActiveShopOrders = await ShopOrderModel.countDocuments({
+      orderId: shopOrder.orderId,
+      status: { $ne: 'CANCELLED' },
     });
+
+    const assignment = await DeliveryAssignmentModel.findOne({
+      orderId: shopOrder.orderId,
+    });
+
+    if (remainingActiveShopOrders === 0) {
+      await OrderModel.findByIdAndUpdate(shopOrder.orderId, {
+        $set: { overallStatus: 'CANCELLED' },
+      });
+      if (assignment && assignment.status !== 'DELIVERED') {
+        assignment.status = 'CANCELLED';
+        await assignment.save();
+        await DeliveryStatusHistoryModel.create({
+          assignmentId: assignment._id,
+          status: 'CANCELLED',
+          actorUserId: params.actorUserId,
+          note: shopOrder.rejectionReason,
+        });
+      }
+    } else if (assignment) {
+      await DeliveryStopModel.deleteMany({ shopOrderId: shopOrder._id });
+      const pkgIds = (
+        await DeliveryPackageModel.find({ shopOrderId: shopOrder._id })
+          .select('_id')
+          .lean()
+      ).map((p) => p._id);
+      if (pkgIds.length > 0) {
+        await QRTokenModel.updateMany(
+          { packageId: { $in: pkgIds } },
+          { $set: { revokedAt: new Date() } }
+        );
+        await DeliveryPackageModel.deleteMany({ _id: { $in: pkgIds } });
+      }
+    }
 
     await OrderStatusHistoryModel.create({
       orderId: shopOrder.orderId,
@@ -350,6 +499,45 @@ export const vendorsService = {
       changedByUserId: params.actorUserId,
       note: shopOrder.rejectionReason,
     });
+
+    const parentOrder = await OrderModel.findById(shopOrder.orderId)
+      .populate('customerId')
+      .lean();
+    const customer = parentOrder?.customerId as unknown as { userId?: unknown } | undefined;
+    if (customer?.userId) {
+      await notificationsService.createAndQueue({
+        userId: String(customer.userId),
+        title: `Item Cancelled • ${parentOrder?.orderNumber ?? ''}`,
+        body: `${shop.name} could not fulfil this portion (${shopOrder.rejectionReason}).`,
+        category: 'ORDER_CANCELLED',
+      });
+      emitSocketEvent(`user:${String(customer.userId)}`, 'order:status_updated', {
+        orderId: String(shopOrder.orderId),
+        status: remainingActiveShopOrders === 0 ? 'CANCELLED' : parentOrder?.overallStatus,
+      });
+    }
+
+    const cancelPayload = {
+      orderId: String(shopOrder.orderId),
+      shopOrderId: String(shopOrder._id),
+      status: remainingActiveShopOrders === 0 ? 'CANCELLED' : parentOrder?.overallStatus,
+    };
+    emitSocketEvent(`order:${String(shopOrder.orderId)}`, 'order:status_updated', cancelPayload);
+    emitSocketEvent('admin:operations', 'order:status_updated', cancelPayload);
+    if (assignment?.partnerId) {
+      emitSocketEvent(
+        `delivery:${String(assignment.partnerId)}`,
+        'order:status_updated',
+        cancelPayload
+      );
+    }
+    if (assignment?.buildingId) {
+      emitSocketEvent(
+        `building:${String(assignment.buildingId)}`,
+        'building:delivery_updated',
+        cancelPayload
+      );
+    }
 
     return shopOrder.toObject();
   },

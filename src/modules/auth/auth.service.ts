@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { Schema, model, models, type Document, type Types } from 'mongoose';
-import { env, integrationFlags } from '@/config/env';
+import { env } from '@/config/env';
 import {
   CLIENT_SLUG_TO_ROLE_ENUM,
   ROLE_ENUM_TO_CLIENT_SLUG,
@@ -10,7 +10,6 @@ import {
   type ClientRoleSlug,
   type RoleType,
 } from '@/constants/domainRules';
-import { uploadAssetBuffer } from '@/integrations/cloudinary/cloudinaryAdapter';
 import { verifyDigiLockerAadhaarToken } from '@/integrations/digilocker/digilockerAdapter';
 import { geocodeAddress } from '@/integrations/maps/googleMapsAdapter';
 import {
@@ -35,6 +34,7 @@ import {
   UserRoleAssignmentModel,
   VendorModel,
 } from '@/models';
+import { resolveOptionalUploadedImageUrl } from '@/services/imageUploadService';
 import { recordAuditEvent } from '@/services/auditService';
 import {
   BadRequestError,
@@ -85,6 +85,7 @@ export interface ClientUserSessionPayload {
   lastName?: string;
   phone: string;
   email?: string | null;
+  avatarUrl?: string | null;
   buildingName: string;
   flatLabel: string;
   addressLine: string;
@@ -137,43 +138,6 @@ function extractCoordinatesFromMapUrl(
     return { latitude, longitude };
   }
   return null;
-}
-
-async function resolveOptionalUploadedImageUrl(
-  rawImage: string | undefined,
-  folder: 'shops' | 'buildings',
-  filePrefix: string
-): Promise<string | undefined> {
-  const trimmed = rawImage?.trim();
-  if (!trimmed) return undefined;
-
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-
-  const dataUrlMatch = trimmed.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i);
-  if (!dataUrlMatch) {
-    return undefined;
-  }
-
-  const mimeType = dataUrlMatch[1].toLowerCase();
-  const base64Payload = dataUrlMatch[2];
-  const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
-  const buffer = Buffer.from(base64Payload, 'base64');
-
-  if (integrationFlags.cloudinaryConfigured && env.NODE_ENV !== 'test') {
-    const uploaded = await uploadAssetBuffer({
-      buffer,
-      folder,
-      isPrivate: false,
-      originalFilename: `${filePrefix.toLowerCase()}.${ext}`,
-    });
-    if (uploaded.publicUrl) {
-      return uploaded.publicUrl;
-    }
-  }
-
-  return trimmed;
 }
 
 async function buildHydratedSessionPayload(
@@ -255,6 +219,7 @@ async function buildHydratedSessionPayload(
     lastName: profile?.lastName ?? (nameTokens.length > 1 ? nameTokens.slice(1).join(' ') : ''),
     phone: user.phone,
     email: user.email,
+    ...(profile?.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
     buildingName,
     flatLabel,
     addressLine,
@@ -461,6 +426,9 @@ export const authService = {
     mapLink?: string;
     shopImage?: string;
     digiLockerVerificationToken?: string;
+    vehicleType?: string;
+    vehicleNumber?: string;
+    zone?: string;
     designation?: string;
     societyFullName?: string;
     totalFloors?: number;
@@ -675,11 +643,20 @@ export const authService = {
       const verifiedAadhaar = params.digiLockerVerificationToken
         ? verifyDigiLockerAadhaarToken(params.digiLockerVerificationToken)
         : null;
+      const resolvedVehicleType = params.vehicleType?.trim() || 'Two-Wheeler';
+      const isBicycle = resolvedVehicleType.toLowerCase() === 'bicycle';
+      const resolvedVehicleNumber = isBicycle
+        ? undefined
+        : params.vehicleNumber?.trim().toUpperCase() || undefined;
+      const resolvedZone =
+        params.zone?.trim() || params.buildingName?.trim() || 'Indiranagar Zone';
 
       const partner = await DeliveryPartnerModel.create({
         userId: user._id,
         partnerCode: `DEL-${Math.floor(500 + Math.random() * 499)}`,
-        zone: params.buildingName?.trim() || 'Indiranagar Zone',
+        vehicleType: resolvedVehicleType,
+        ...(resolvedVehicleNumber ? { vehicleNumber: resolvedVehicleNumber } : {}),
+        zone: resolvedZone,
         verificationStatus: 'PENDING',
         isOnline: false,
       });

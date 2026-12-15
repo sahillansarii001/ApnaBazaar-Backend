@@ -52,6 +52,9 @@ const registerSchema = z
       .optional(),
     shopImage: z.string().max(5_000_000).optional(),
     digiLockerVerificationToken: z.string().min(10).optional(),
+    vehicleType: z.string().trim().min(2).max(60).optional(),
+    vehicleNumber: z.string().trim().max(40).optional(),
+    zone: z.string().trim().min(2).max(120).optional(),
     designation: z.string().trim().min(2).max(80).optional(),
     societyFullName: z.string().trim().min(2).max(200).optional(),
     totalFloors: z.coerce.number().int().min(1).max(200).optional(),
@@ -67,6 +70,17 @@ const registerSchema = z
   .refine(
     (data) => !data.confirmPassword || data.confirmPassword === data.password,
     { message: 'Passwords do not match', path: ['confirmPassword'] }
+  )
+  .refine(
+    (data) => {
+      if (data.role !== 'delivery' || !data.vehicleType) return true;
+      if (data.vehicleType.trim().toLowerCase() === 'bicycle') return true;
+      return Boolean(data.vehicleNumber && data.vehicleNumber.trim().length >= 4);
+    },
+    {
+      message: 'Vehicle registration number is required for motorized delivery vehicles',
+      path: ['vehicleNumber'],
+    }
   );
 
 const signupOtpRequestSchema = z.object({

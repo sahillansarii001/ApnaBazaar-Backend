@@ -6,7 +6,14 @@ import {
   requireRoles,
 } from '@/middleware/authMiddleware';
 import { validateBody } from '@/middleware/validateMiddleware';
-import { SupportTicketModel, SupportTicketReplyModel } from '@/models';
+import {
+  CustomerModel,
+  OrderModel,
+  SupportTicketModel,
+  SupportTicketReplyModel,
+  UserModel,
+  UserProfileModel,
+} from '@/models';
 import { recordAuditEvent } from '@/services/auditService';
 import type { AuthenticatedRequest } from '@/types/api';
 import { sendCreated, sendSuccess } from '@/utils/apiResponse';
@@ -37,14 +44,113 @@ supportRouter.get(
   '/tickets',
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
-    const filter =
+    const filter: Record<string, unknown> =
       principal.activeRole === 'SUPER_ADMIN'
         ? {}
         : { customerId: principal.customerId };
+
+    if (typeof req.query.status === 'string' && req.query.status !== 'ALL') {
+      filter.status = req.query.status.toUpperCase();
+    }
+
     const tickets = await SupportTicketModel.find(filter)
       .sort({ createdAt: -1 })
       .lean();
-    sendSuccess(res, tickets, 'Support tickets fetched');
+
+    if (tickets.length === 0) {
+      sendSuccess(res, [], 'Support tickets fetched');
+      return;
+    }
+
+    const ticketIds = tickets.map((ticket) => ticket._id);
+    const customerIds = Array.from(
+      new Set(tickets.map((ticket) => String(ticket.customerId)).filter(Boolean))
+    );
+    const orderIds = Array.from(
+      new Set(tickets.map((ticket) => String(ticket.orderId ?? '')).filter(Boolean))
+    );
+
+    const [customers, orders, replies] = await Promise.all([
+      CustomerModel.find({ _id: { $in: customerIds } }).lean(),
+      orderIds.length > 0
+        ? OrderModel.find({ _id: { $in: orderIds } }).select('orderNumber').lean()
+        : Promise.resolve([]),
+      SupportTicketReplyModel.find({ ticketId: { $in: ticketIds } })
+        .sort({ createdAt: 1 })
+        .lean(),
+    ]);
+
+    const userIds = Array.from(
+      new Set([
+        ...customers.map((customer) => String(customer.userId)),
+        ...replies.map((reply) => String(reply.authorUserId)),
+      ])
+    );
+
+    const [users, profiles] = await Promise.all([
+      userIds.length > 0
+        ? UserModel.find({ _id: { $in: userIds } })
+            .select('phone email primaryRole')
+            .lean()
+        : Promise.resolve([]),
+      userIds.length > 0
+        ? UserProfileModel.find({ userId: { $in: userIds } })
+            .select('userId fullName')
+            .lean()
+        : Promise.resolve([]),
+    ]);
+
+    const customerById = new Map(customers.map((c) => [String(c._id), c]));
+    const orderById = new Map(orders.map((o) => [String(o._id), o]));
+    const userById = new Map(users.map((u) => [String(u._id), u]));
+    const profileByUserId = new Map(profiles.map((p) => [String(p.userId), p]));
+
+    const repliesByTicketId = new Map<
+      string,
+      Array<{
+        _id: string;
+        message: string;
+        authorName: string;
+        authorRole: string;
+        createdAt: Date;
+      }>
+    >();
+
+    for (const reply of replies) {
+      const uid = String(reply.authorUserId);
+      const authorUser = userById.get(uid);
+      const authorProfile = profileByUserId.get(uid);
+      const bucket = repliesByTicketId.get(String(reply.ticketId)) ?? [];
+      bucket.push({
+        _id: String(reply._id),
+        message: reply.message,
+        authorName:
+          authorProfile?.fullName ??
+          (authorUser?.primaryRole === 'SUPER_ADMIN' ? 'Support Team' : 'Customer'),
+        authorRole: authorUser?.primaryRole ?? 'CUSTOMER',
+        createdAt: reply.createdAt,
+      });
+      repliesByTicketId.set(String(reply.ticketId), bucket);
+    }
+
+    const hydrated = tickets.map((ticket) => {
+      const customer = customerById.get(String(ticket.customerId));
+      const uid = customer ? String(customer.userId) : '';
+      const customerUser = uid ? userById.get(uid) : undefined;
+      const customerProfile = uid ? profileByUserId.get(uid) : undefined;
+      const order = ticket.orderId ? orderById.get(String(ticket.orderId)) : undefined;
+
+      return {
+        ...ticket,
+        _id: String(ticket._id),
+        customerName: customerProfile?.fullName ?? 'Customer',
+        customerPhone: customerUser?.phone ?? '',
+        ...(order?.orderNumber ? { orderNumber: order.orderNumber } : {}),
+        replies: repliesByTicketId.get(String(ticket._id)) ?? [],
+      };
+    });
+
+    sendSuccess(res, hydrated, 'Support tickets fetched');
   })
 );
 
@@ -73,7 +179,7 @@ supportRouter.post(
   validateBody(replySchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
-    const ticket = await SupportTicketModel.findById(req.params.ticketId).lean();
+    const ticket = await SupportTicketModel.findById(req.params.ticketId);
     if (!ticket) throw new NotFoundError('Support ticket not found');
 
     if (
@@ -89,6 +195,13 @@ supportRouter.post(
       authorUserId: principal.userId,
       message: body.message,
     });
+
+    if (principal.activeRole === 'SUPER_ADMIN' && ticket.status === 'OPEN') {
+      ticket.status = 'IN_PROGRESS';
+      ticket.assignedAdminId = principal.userId as unknown as typeof ticket.assignedAdminId;
+      await ticket.save();
+    }
+
     sendCreated(res, reply, 'Reply added to support ticket');
   })
 );

@@ -339,6 +339,30 @@ describe('Authentication, RBAC & Account Controls', () => {
       .get('/api/v1/vendors/dashboard')
       .set('Authorization', `Bearer ${vendorToken}`);
     expect(blockedVendorDash.status).toBe(403);
+
+    const adminLogin = await request(app).post('/api/v1/auth/login').send({
+      phone: '8041200100',
+      password: 'ApnaBazaar@2026',
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminOverview = await request(app)
+      .get('/api/v1/admin/overview')
+      .set('Authorization', `Bearer ${adminLogin.body.data.token as string}`);
+    expect(adminOverview.status).toBe(200);
+    const kiranApp = (adminOverview.body.data.vendorApplications as Array<{
+      shopName: string;
+      ownerEmail?: string;
+      emailVerified?: boolean;
+      pinCode?: string;
+      mapLink?: string;
+      coverUrl?: string;
+    }>).find((appEntry) => appEntry.shopName === 'Kiran Fresh Mart');
+    expect(kiranApp).toBeDefined();
+    expect(kiranApp!.ownerEmail).toBe('kiran.mart@apnabazaar.local');
+    expect(kiranApp!.emailVerified).toBe(true);
+    expect(kiranApp!.pinCode).toBe('560038');
+    expect(kiranApp!.mapLink).toContain('12.9784,77.6408');
+    expect(kiranApp!.coverUrl).toBe(samplePngDataUri);
   });
 
   it('completes delivery partner DigiLocker Aadhaar KYC then email OTP signup', async () => {
@@ -385,6 +409,21 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(otpVerifyRes.status).toBe(200);
     const regOtpToken = otpVerifyRes.body.data.registrationVerificationToken as string;
 
+    // Reject motorized delivery vehicle without registration number
+    const missingVehicleReg = await request(app).post('/api/v1/auth/register').send({
+      firstName: 'Rohan',
+      lastName: 'Sharma',
+      phone: '9845667788',
+      email: 'rohan.rider@apnabazaar.local',
+      password: 'Password123!',
+      confirmPassword: 'Password123!',
+      role: 'delivery',
+      vehicleType: 'Two-Wheeler',
+      digiLockerVerificationToken: digiToken,
+      registrationVerificationToken: regOtpToken,
+    });
+    expect(missingVehicleReg.status).toBe(400);
+
     const riderRegRes = await request(app).post('/api/v1/auth/register').send({
       firstName: 'Rohan',
       lastName: 'Sharma',
@@ -393,6 +432,9 @@ describe('Authentication, RBAC & Account Controls', () => {
       password: 'Password123!',
       confirmPassword: 'Password123!',
       role: 'delivery',
+      vehicleType: 'Electric Scooter',
+      vehicleNumber: 'ka-03-ev-5521',
+      zone: 'Domlur Hub',
       digiLockerVerificationToken: digiToken,
       registrationVerificationToken: regOtpToken,
     });
@@ -400,6 +442,9 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(riderRegRes.body.data.role).toBe('delivery');
     expect(riderRegRes.body.data.approvalStatus).toBe('PENDING');
     expect(riderRegRes.body.data.fullName).toBe('Rohan Sharma');
+    expect(riderRegRes.body.data.vehicleType).toBe('Electric Scooter');
+    expect(riderRegRes.body.data.vehicleNumber).toBe('KA-03-EV-5521');
+    expect(riderRegRes.body.data.zone).toBe('Domlur Hub');
 
     const riderToken = riderRegRes.body.data.token as string;
     const blockedRiderWorkspace = await request(app)
@@ -581,7 +626,9 @@ describe('Authentication, RBAC & Account Controls', () => {
       .send({ phone: '9845661102' });
     expect(conflictRes.status).toBe(409);
 
-    // 1) Customer self-profile edit
+    // 1) Customer self-profile edit including profile picture upload & clear
+    const sampleAvatarDataUri =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
     const updatedCustomer = await request(app)
       .patch('/api/v1/users/me')
       .set('Authorization', `Bearer ${customerToken}`)
@@ -591,12 +638,21 @@ describe('Authentication, RBAC & Account Controls', () => {
         phone: '9845662201',
         email: 'amitabh.updated@apnabazaar.local',
         zone: 'Koramangala',
+        avatarUrl: sampleAvatarDataUri,
       });
     expect(updatedCustomer.status).toBe(200);
     expect(updatedCustomer.body.data.fullName).toBe('Amitabh Patel');
     expect(updatedCustomer.body.data.phone).toBe('+919845662201');
     expect(updatedCustomer.body.data.email).toBe('amitabh.updated@apnabazaar.local');
     expect(updatedCustomer.body.data.zone).toBe('Koramangala');
+    expect(updatedCustomer.body.data.avatarUrl).toBe(sampleAvatarDataUri);
+
+    const clearedAvatarRes = await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ avatarUrl: '' });
+    expect(clearedAvatarRes.status).toBe(200);
+    expect(clearedAvatarRes.body.data.avatarUrl).toBeUndefined();
 
     // 2) Vendor self-profile edit (name + shop name + area)
     const updatedVendor = await request(app)

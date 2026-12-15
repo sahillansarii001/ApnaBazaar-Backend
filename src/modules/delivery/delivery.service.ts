@@ -305,19 +305,45 @@ export const deliveryService = {
       actorUserId: params.actorUserId,
     });
 
+    const updatedShopOrders = await ShopOrderModel.find({
+      orderId: claimed.orderId,
+    })
+      .select('shopId')
+      .lean();
     await ShopOrderModel.updateMany(
       { orderId: claimed.orderId },
       { $set: { status: 'ASSIGNED_FOR_DELIVERY' } }
     );
-    await OrderModel.findByIdAndUpdate(claimed.orderId, {
-      $set: { overallStatus: 'ASSIGNED_FOR_DELIVERY' },
-    });
+    const updatedOrder = await OrderModel.findByIdAndUpdate(
+      claimed.orderId,
+      { $set: { overallStatus: 'ASSIGNED_FOR_DELIVERY' } },
+      { new: true }
+    )
+      .populate('customerId')
+      .lean();
 
-    emitSocketEvent(`order:${String(claimed.orderId)}`, 'delivery:assigned', {
+    const assignedPayload = {
+      orderId: String(claimed.orderId),
       assignmentId: String(claimed._id),
       partnerId: String(partner._id),
-      status: 'ACCEPTED',
-    });
+      status: 'ASSIGNED_FOR_DELIVERY',
+    };
+    emitSocketEvent(`order:${String(claimed.orderId)}`, 'delivery:assigned', assignedPayload);
+    emitSocketEvent('admin:operations', 'order:status_updated', assignedPayload);
+    if (claimed.buildingId) {
+      emitSocketEvent(
+        `building:${String(claimed.buildingId)}`,
+        'building:delivery_updated',
+        assignedPayload
+      );
+    }
+    const cust = updatedOrder?.customerId as unknown as { userId?: unknown } | undefined;
+    if (cust?.userId) {
+      emitSocketEvent(`user:${String(cust.userId)}`, 'order:status_updated', assignedPayload);
+    }
+    for (const so of updatedShopOrders) {
+      emitSocketEvent(`shop:${String(so.shopId)}`, 'order:status_updated', assignedPayload);
+    }
 
     return claimed.toObject();
   },
@@ -401,10 +427,34 @@ export const deliveryService = {
       }),
     ]);
 
-    emitSocketEvent(`order:${String(assignment.orderId)}`, 'order:status_updated', {
+    const outPayload = {
       orderId: String(assignment.orderId),
       status: 'OUT_FOR_DELIVERY',
-    });
+    };
+    emitSocketEvent(`order:${String(assignment.orderId)}`, 'order:status_updated', outPayload);
+    emitSocketEvent('admin:operations', 'order:status_updated', outPayload);
+    if (assignment.buildingId) {
+      emitSocketEvent(
+        `building:${String(assignment.buildingId)}`,
+        'building:delivery_updated',
+        outPayload
+      );
+    }
+    const shopOrdersOut = await ShopOrderModel.find({
+      orderId: assignment.orderId,
+    })
+      .select('shopId')
+      .lean();
+    for (const so of shopOrdersOut) {
+      emitSocketEvent(`shop:${String(so.shopId)}`, 'order:status_updated', outPayload);
+    }
+    const parentOutOrder = await OrderModel.findById(assignment.orderId)
+      .populate('customerId')
+      .lean();
+    const outCust = parentOutOrder?.customerId as unknown as { userId?: unknown } | undefined;
+    if (outCust?.userId) {
+      emitSocketEvent(`user:${String(outCust.userId)}`, 'order:status_updated', outPayload);
+    }
 
     return assignment.toObject();
   },
@@ -517,16 +567,26 @@ export const deliveryService = {
     for (const shopOrder of shopOrders) {
       const shop = await ShopModel.findById(shopOrder.shopId).lean();
       if (shop) {
-        await VendorModel.findByIdAndUpdate(shop.vendorId, {
-          $inc: {
-            pendingSettlement: -Math.min(shopOrder.netShopAmount, shopOrder.netShopAmount),
-            availableBalance: roundRupees(shopOrder.netShopAmount),
-          },
-        });
+        const vendorDoc = await VendorModel.findById(shop.vendorId);
+        if (vendorDoc) {
+          vendorDoc.pendingSettlement = Math.max(
+            0,
+            roundRupees(vendorDoc.pendingSettlement - shopOrder.netShopAmount)
+          );
+          vendorDoc.availableBalance = roundRupees(
+            vendorDoc.availableBalance + shopOrder.netShopAmount
+          );
+          await vendorDoc.save();
+        }
         await VendorSettlementModel.updateMany(
           { shopOrderId: shopOrder._id, status: 'PENDING' },
           { $set: { status: 'SETTLED', settledAt: new Date() } }
         );
+        emitSocketEvent(`shop:${String(shop._id)}`, 'order:status_updated', {
+          orderId: String(assignment.orderId),
+          shopOrderId: String(shopOrder._id),
+          status: 'DELIVERED',
+        });
       }
     }
 
@@ -538,12 +598,29 @@ export const deliveryService = {
         body: 'Your groceries have been delivered. Rate your local kirana shop in Orders!',
         category: 'DELIVERED',
       });
+      emitSocketEvent(`user:${String(customer.userId)}`, 'order:status_updated', {
+        orderId: String(assignment.orderId),
+        status: 'DELIVERED',
+      });
     }
 
-    emitSocketEvent(`order:${String(assignment.orderId)}`, 'order:status_updated', {
+    const deliveredPayload = {
       orderId: String(assignment.orderId),
       status: 'DELIVERED',
-    });
+    };
+    emitSocketEvent(
+      `order:${String(assignment.orderId)}`,
+      'order:status_updated',
+      deliveredPayload
+    );
+    emitSocketEvent('admin:operations', 'order:status_updated', deliveredPayload);
+    if (assignment.buildingId) {
+      emitSocketEvent(
+        `building:${String(assignment.buildingId)}`,
+        'building:delivery_updated',
+        deliveredPayload
+      );
+    }
 
     return assignment.toObject();
   },

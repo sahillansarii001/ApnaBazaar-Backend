@@ -8,10 +8,14 @@ import {
   CouponModel,
   CustomerModel,
   DeliveryAssignmentModel,
+  DeliveryPackageModel,
   DeliveryPartnerDocumentModel,
   DeliveryPartnerModel,
   GroupCampaignModel,
+  OrderItemModel,
   OrderModel,
+  OrderStatusHistoryModel,
+  PaymentModel,
   PlatformSettingModel,
   RefundModel,
   ServiceAreaModel,
@@ -157,7 +161,12 @@ export const adminService = {
         const vendor = shop.vendorId as unknown as {
           _id: unknown;
           ownerName: string;
-          userId?: { _id: unknown; phone: string };
+          userId?: {
+            _id: unknown;
+            phone: string;
+            email?: string;
+            emailVerified?: boolean;
+          };
         };
         const docs = shopDocs
           .filter((d) => String(d.shopId) === String(shop._id))
@@ -167,7 +176,16 @@ export const adminService = {
             referenceNumber: d.referenceNumber,
             icon: d.iconName,
             status: d.status,
+            ...(d.reviewNote ? { reviewNote: d.reviewNote } : {}),
           }));
+        const createdAtDate = (shop as { createdAt?: Date }).createdAt;
+        const formattedSubmitted = createdAtDate
+          ? createdAtDate.toLocaleDateString('en-IN', {
+              day: '2-digit',
+              month: 'short',
+              year: 'numeric',
+            })
+          : '08 Dec 2026';
 
         return {
           id: String(shop._id),
@@ -175,8 +193,17 @@ export const adminService = {
           applicationCode: shop.code,
           shopName: shop.name,
           ownerName: vendor?.ownerName ?? 'Shop Owner',
-          submittedDate: '08 Dec 2026',
+          ownerPhone: vendor?.userId?.phone ?? '',
+          ownerEmail: vendor?.userId?.email ?? '',
+          emailVerified: Boolean(vendor?.userId?.emailVerified),
+          submittedDate: formattedSubmitted,
           address: shop.addressLine,
+          area: shop.area,
+          city: shop.city,
+          state: shop.state ?? 'Karnataka',
+          pinCode: shop.pinCode,
+          ...(shop.mapLink ? { mapLink: shop.mapLink } : {}),
+          ...(shop.coverUrl ? { coverUrl: shop.coverUrl } : {}),
           maskedPhone: maskPhoneNumber(vendor?.userId?.phone ?? '+919900100000'),
           categories: shop.categoriesSummary,
           imageKey: shop.imageKey,
@@ -191,9 +218,65 @@ export const adminService = {
       assignments.map((a) => [String(a.orderId), a])
     );
 
+    const recentOrderIds = orders.map((order) => order._id);
+    const recentOrderIdSet = new Set(recentOrderIds.map((id) => String(id)));
+    const recentShopOrderIds = shopOrders
+      .filter((so) => recentOrderIdSet.has(String(so.orderId)))
+      .map((so) => so._id);
+
+    const [orderItems, orderPayments, orderPackages, orderHistories] =
+      await Promise.all([
+        recentShopOrderIds.length > 0
+          ? OrderItemModel.find({ shopOrderId: { $in: recentShopOrderIds } }).lean()
+          : Promise.resolve([]),
+        recentOrderIds.length > 0
+          ? PaymentModel.find({ orderId: { $in: recentOrderIds } }).lean()
+          : Promise.resolve([]),
+        recentShopOrderIds.length > 0
+          ? DeliveryPackageModel.find({
+              shopOrderId: { $in: recentShopOrderIds },
+            }).lean()
+          : Promise.resolve([]),
+        recentOrderIds.length > 0
+          ? OrderStatusHistoryModel.find({ orderId: { $in: recentOrderIds } })
+              .sort({ createdAt: 1 })
+              .lean()
+          : Promise.resolve([]),
+      ]);
+
+    const itemsByShopOrderId = new Map<string, typeof orderItems>();
+    for (const item of orderItems) {
+      const key = String(item.shopOrderId);
+      const list = itemsByShopOrderId.get(key) ?? [];
+      list.push(item);
+      itemsByShopOrderId.set(key, list);
+    }
+
+    const packagesByShopOrderId = new Map<string, typeof orderPackages>();
+    for (const pkg of orderPackages) {
+      const key = String(pkg.shopOrderId);
+      const list = packagesByShopOrderId.get(key) ?? [];
+      list.push(pkg);
+      packagesByShopOrderId.set(key, list);
+    }
+
+    const paymentByOrderId = new Map(
+      orderPayments.map((payment) => [String(payment.orderId), payment])
+    );
+
+    const historyByOrderId = new Map<string, typeof orderHistories>();
+    for (const entry of orderHistories) {
+      const key = String(entry.orderId);
+      const list = historyByOrderId.get(key) ?? [];
+      list.push(entry);
+      historyByOrderId.set(key, list);
+    }
+
     const mappedOrders = orders.map((order) => {
       const cust = customerById.get(String(order.customerId));
-      const custUser = cust?.userId as unknown as { _id: unknown } | undefined;
+      const custUser = cust?.userId as
+        | { _id: unknown; phone?: string; email?: string }
+        | undefined;
       const custProfile = custUser ? profileByUserId.get(String(custUser._id)) : undefined;
       const children = shopOrders.filter(
         (so) => String(so.orderId) === String(order._id)
@@ -205,32 +288,142 @@ export const adminService = {
         })
         .filter(Boolean);
       const assignment = assignmentByOrderId.get(String(order._id));
-      const partnerUser = (
-        assignment?.partnerId as unknown as { userId?: { _id: unknown } } | undefined
-      )?.userId;
+      const partnerEntity = assignment?.partnerId as unknown as
+        | {
+            partnerCode?: string;
+            vehicleType?: string;
+            vehicleNumber?: string;
+            userId?: { _id: unknown; phone?: string };
+          }
+        | undefined;
+      const partnerUser = partnerEntity?.userId;
       const partnerName = partnerUser
         ? profileByUserId.get(String(partnerUser._id))?.fullName
         : undefined;
+      const payment = paymentByOrderId.get(String(order._id));
+      const orderTimeline = historyByOrderId.get(String(order._id)) ?? [];
+
+      const detailedShopSplits = children.map((so) => {
+        const shop = so.shopId as unknown as { name?: string };
+        const splitItems = itemsByShopOrderId.get(String(so._id)) ?? [];
+        const splitPackages = packagesByShopOrderId.get(String(so._id)) ?? [];
+        return {
+          id: String(so._id),
+          vendorOrderNumber: so.vendorOrderNumber,
+          shopName: shop?.name ?? 'Local Shop',
+          status: so.status,
+          statusLabel: ORDER_TO_ADMIN_LABEL[so.status] ?? so.status,
+          ...(so.rejectionReason ? { rejectionReason: so.rejectionReason } : {}),
+          subtotal: so.subtotal,
+          discountAmount: so.discountAmount,
+          platformCommission: so.platformCommission,
+          netShopAmount: so.netShopAmount,
+          isGroupDeal: so.isGroupDeal,
+          items: splitItems.map((item) => ({
+            id: String(item._id),
+            productName: item.productName,
+            packLabel: item.packLabel,
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            mrpUnitPrice: item.mrpUnitPrice,
+            lineTotal: item.lineTotal,
+            isGroupDeal: item.isGroupDeal,
+          })),
+          packages: splitPackages.map((pkg) => ({
+            id: String(pkg._id),
+            packageCode: pkg.packageCode,
+            description: pkg.description,
+            pickupVerified: pkg.pickupVerified,
+            handoverVerified: pkg.handoverVerified,
+          })),
+        };
+      });
+
+      const totalPlatformCommission = detailedShopSplits.reduce(
+        (sum, split) => sum + split.platformCommission,
+        0
+      );
+      const totalItemsCount = detailedShopSplits.reduce(
+        (sum, split) => sum + split.items.reduce((itemSum, item) => itemSum + item.quantity, 0),
+        0
+      );
 
       return {
         id: String(order._id),
         orderNumber: order.orderNumber,
         customerName: custProfile?.fullName ?? 'Customer',
+        customerPhone: custUser?.phone ?? '',
+        customerEmail: custUser?.email ?? '',
+        buildingName: order.buildingName,
+        flatLabel: order.flatLabel,
+        deliveryAddress: order.deliveryAddressSnapshot,
         shopSummary: `${shopNames.join(' + ') || 'Sharma Grocery'}${
           order.isGroupOrder ? ' • Group Deal' : ''
         }`,
         amount: order.payableTotal,
+        subtotal: order.regularSubtotal,
+        groupSavings: order.groupSavingsAmount,
+        couponDiscount: order.couponDiscountAmount,
+        couponCode: order.couponCode ?? undefined,
+        deliveryFee: order.deliveryFee,
+        platformCommission: totalPlatformCommission,
+        itemsCount: totalItemsCount,
+        isGroupOrder: order.isGroupOrder,
         paymentLabel:
           order.paymentStatus === 'REFUNDED'
             ? 'Refunded'
             : order.paymentStatus === 'CAPTURED'
               ? `Paid (${order.paymentMethod})`
               : order.paymentMethod,
+        paymentMethod: order.paymentMethod,
+        paymentStatus: order.paymentStatus,
+        ...(payment?.razorpayPaymentId || payment?.razorpayOrderId
+          ? { paymentReference: payment.razorpayPaymentId ?? payment.razorpayOrderId }
+          : {}),
         status: ORDER_TO_ADMIN_LABEL[order.overallStatus] ?? 'Pending',
+        rawStatus: order.overallStatus,
+        placedAtLabel: order.placedAt.toLocaleString('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
         metaLine: `${order.placedAt.toLocaleTimeString('en-IN', {
           hour: '2-digit',
           minute: '2-digit',
-        })}${partnerName ? ` • Partner: ${partnerName}` : ''}`,
+        })}${totalItemsCount > 0 ? ` • ${totalItemsCount} items` : ''}${
+          partnerName ? ` • Partner: ${partnerName}` : ''
+        }`,
+        ...(assignment && partnerName
+          ? {
+              deliveryPartner: {
+                name: partnerName,
+                phone: partnerUser?.phone ?? '',
+                partnerCode: partnerEntity?.partnerCode ?? '',
+                vehicleType: partnerEntity?.vehicleType ?? '',
+                vehicleNumber: partnerEntity?.vehicleNumber ?? '',
+                assignmentStatus: assignment.status,
+                totalDistanceKm: assignment.totalDistanceKm,
+                payoutAmount: assignment.payoutAmount,
+              },
+            }
+          : {}),
+        shopOrders: detailedShopSplits,
+        timeline: orderTimeline.map((entry) => ({
+          id: String(entry._id),
+          ...(entry.fromStatus ? { fromStatus: entry.fromStatus } : {}),
+          toStatus: entry.toStatus,
+          note: entry.note ?? '',
+          timestampLabel: entry.createdAt
+            ? entry.createdAt.toLocaleString('en-IN', {
+                day: '2-digit',
+                month: 'short',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            : '',
+        })),
       };
     });
 
@@ -406,6 +599,8 @@ export const adminService = {
           fullName: profile?.fullName ?? 'Delivery Partner',
           phone: maskPhoneNumber(user?.phone ?? ''),
           zone: partner.zone,
+          vehicleType: partner.vehicleType,
+          vehicleNumber: partner.vehicleNumber ?? '',
           isOnline: partner.isOnline,
           verificationStatus: partner.verificationStatus,
           completedTrips: partner.completedTrips,
@@ -431,7 +626,12 @@ export const adminService = {
         deliveryPartnersCount: deliveryPartners.length,
         onlinePartnersCount: deliveryPartners.filter((d) => d.isOnline).length,
         activeGroupDealsCount: campaigns.filter((c) => c.status === 'ACTIVE').length,
-        openTicketsCount: tickets.filter((t) => t.status === 'OPEN').length,
+        openTicketsCount: tickets.filter(
+          (t) =>
+            t.status === 'OPEN' ||
+            t.status === 'IN_PROGRESS' ||
+            t.status === 'ESCALATED'
+        ).length,
         pendingRefundsCount: refunds.filter((r) => r.status === 'REQUESTED').length,
         groupSharePercent:
           orders.length > 0

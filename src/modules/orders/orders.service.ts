@@ -624,10 +624,24 @@ export const ordersService = {
       orderId: order._id,
     }).lean();
 
+    let resolvedBuildingId: string | undefined;
+
     if (!existingAssignment) {
-      const building = await BuildingModel.findOne({
-        name: { $regex: order.buildingName, $options: 'i' },
-      }).lean();
+      const escapedBuilding = order.buildingName
+        .trim()
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const building = escapedBuilding
+        ? await BuildingModel.findOne({
+            deletedAt: { $exists: false },
+            $or: [
+              { name: { $regex: escapedBuilding, $options: 'i' } },
+              { societyFullName: { $regex: escapedBuilding, $options: 'i' } },
+            ],
+          }).lean()
+        : null;
+      if (building) {
+        resolvedBuildingId = String(building._id);
+      }
 
       const primaryShop = shopMap.get(String(shopOrders[0]?.shopId));
       const routeMetrics = primaryShop
@@ -780,6 +794,23 @@ export const ordersService = {
         title: `Order Confirmed ${order.orderNumber}`,
         body: `Your order across ${shopOrders.length} local shop(s) is confirmed.`,
         category: 'ORDER_CONFIRMED',
+      });
+      emitSocketEvent(`user:${String(customer.userId)}`, 'order:status_updated', {
+        orderId: String(order._id),
+        status: 'CONFIRMED',
+      });
+    }
+
+    emitSocketEvent('admin:operations', 'order:created', {
+      orderId: String(order._id),
+      orderNumber: order.orderNumber,
+      amount: order.payableTotal,
+    });
+    if (resolvedBuildingId) {
+      emitSocketEvent(`building:${resolvedBuildingId}`, 'building:delivery_updated', {
+        orderId: String(order._id),
+        orderNumber: order.orderNumber,
+        status: 'PENDING_ACCEPTANCE',
       });
     }
 

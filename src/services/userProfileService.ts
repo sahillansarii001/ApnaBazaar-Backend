@@ -10,6 +10,7 @@ import {
   VendorModel,
 } from '@/models';
 import { recordAuditEvent } from '@/services/auditService';
+import { resolveOptionalUploadedImageUrl } from '@/services/imageUploadService';
 import { BadRequestError, ConflictError, NotFoundError } from '@/utils/errors';
 import { extractInitials, normalizeIndianPhone } from '@/utils/phone';
 
@@ -27,7 +28,7 @@ export const profileDetailsUpdateSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
   phone: z.string().trim().min(10).max(16).optional(),
   email: z.string().trim().email().optional().or(z.literal('')),
-  avatarUrl: z.string().url().optional(),
+  avatarUrl: z.string().trim().max(5_000_000).nullable().optional(),
   zone: z.string().trim().min(2).max(120).optional().or(z.literal('')),
   shopName: z.string().trim().min(2).max(160).optional().or(z.literal('')),
   designation: z.string().trim().min(2).max(80).optional().or(z.literal('')),
@@ -102,6 +103,21 @@ export async function updateAccountProfileDetails(params: UpdateAccountProfilePa
     throw new BadRequestError('Full name must be at least 2 characters');
   }
 
+  let shouldClearAvatar = false;
+  let resolvedAvatarUrl: string | undefined;
+  if (params.avatarUrl === null || params.avatarUrl === '') {
+    shouldClearAvatar = true;
+  } else if (params.avatarUrl !== undefined) {
+    resolvedAvatarUrl = await resolveOptionalUploadedImageUrl(
+      params.avatarUrl,
+      'avatars',
+      `user-${String(user._id)}`
+    );
+    if (!resolvedAvatarUrl) {
+      throw new BadRequestError('Provide a valid profile image URL or uploaded photo');
+    }
+  }
+
   const tokens = resolvedFullName.split(/\s+/).filter(Boolean);
   await UserProfileModel.findOneAndUpdate(
     { userId: user._id },
@@ -111,8 +127,9 @@ export async function updateAccountProfileDetails(params: UpdateAccountProfilePa
         lastName: nextLast || (tokens.length > 1 ? tokens.slice(1).join(' ') : ''),
         fullName: resolvedFullName,
         initials: extractInitials(resolvedFullName),
-        ...(params.avatarUrl ? { avatarUrl: params.avatarUrl } : {}),
+        ...(resolvedAvatarUrl ? { avatarUrl: resolvedAvatarUrl } : {}),
       },
+      ...(shouldClearAvatar ? { $unset: { avatarUrl: 1 } } : {}),
     },
     { upsert: true, new: true }
   );

@@ -4,6 +4,8 @@ import {
   BuildingFloorModel,
   BuildingModel,
   DeliveryAssignmentModel,
+  DeliveryPackageModel,
+  DeliveryStopModel,
   FlatModel,
   ResidentMembershipModel,
   UserProfileModel,
@@ -21,6 +23,14 @@ const CATEGORY_TO_CLIENT: Record<
   PLATFORM_UPDATE: 'Apna बाजार Update',
 };
 
+const ASSIGNMENT_TO_BUILDING_STAGE: Record<string, string> = {
+  PENDING_ACCEPTANCE: 'Confirmed',
+  ACCEPTED: 'Partner Assigned',
+  PICKED_UP: 'Picked Up',
+  OUT_FOR_DELIVERY: 'Out for Delivery',
+  DELIVERED: 'Delivered',
+};
+
 export const buildingsService = {
   async listPublicBuildings() {
     return BuildingModel.find({
@@ -32,9 +42,22 @@ export const buildingsService = {
   },
 
   async getDashboardSnapshot(buildingId: string, adminUserId: string) {
-    const [building, adminProfile, floors, flats, residents, slots, announcements, incomingAssignments] =
+    const building = await BuildingModel.findById(buildingId).lean();
+    if (!building) throw new NotFoundError('Building profile not found');
+
+    const escapedShort = building.name
+      .trim()
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedFull = (building.societyFullName ?? '')
+      .trim()
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const nameMatchers = [
+      ...(escapedShort ? [{ dropTitle: { $regex: escapedShort, $options: 'i' } }, { dropAddressLine: { $regex: escapedShort, $options: 'i' } }] : []),
+      ...(escapedFull ? [{ dropTitle: { $regex: escapedFull, $options: 'i' } }, { dropAddressLine: { $regex: escapedFull, $options: 'i' } }] : []),
+    ];
+
+    const [adminProfile, floors, flats, residents, slots, announcements, incomingAssignments] =
       await Promise.all([
-        BuildingModel.findById(buildingId).lean(),
         UserProfileModel.findOne({ userId: adminUserId }).lean(),
         BuildingFloorModel.find({ buildingId }).sort({ floorOrder: 1 }).lean(),
         FlatModel.find({ buildingId }).lean(),
@@ -43,13 +66,18 @@ export const buildingsService = {
         AnnouncementModel.find({ buildingId, deletedAt: { $exists: false } })
           .sort({ createdAt: -1 })
           .lean(),
-        DeliveryAssignmentModel.find({ buildingId })
+        DeliveryAssignmentModel.find({
+          status: { $ne: 'CANCELLED' },
+          $or: [{ buildingId }, ...nameMatchers],
+        })
+          .populate({
+            path: 'partnerId',
+            populate: { path: 'userId', select: 'phone' },
+          })
           .sort({ updatedAt: -1 })
-          .limit(15)
+          .limit(20)
           .lean(),
       ]);
-
-    if (!building) throw new NotFoundError('Building profile not found');
 
     const statusLabelMap: Record<string, 'Verified' | 'Vacant' | 'Pending'> = {
       VERIFIED: 'Verified',
@@ -98,25 +126,86 @@ export const buildingsService = {
       status: residentStatusMap[resident.status] ?? 'pending',
     }));
 
-    // Privacy-safe floor coordination summary (omits order items, payment totals, and personal phone numbers)
-    const floorDeliveries =
-      incomingAssignments.length > 0
-        ? incomingAssignments.map((assignment) => ({
-            flatNumber: assignment.dropTitle.split(',')[0] ?? 'Flat',
-            status:
-              assignment.status === 'DELIVERED'
-                ? ('Delivered' as const)
-                : assignment.status === 'OUT_FOR_DELIVERY' ||
-                    assignment.status === 'PICKED_UP' ||
-                    assignment.status === 'ACCEPTED'
-                  ? ('Out for Delivery' as const)
-                  : ('Pending' as const),
-          }))
-        : [
-            { flatNumber: 'Flat 101', status: 'Out for Delivery' as const },
-            { flatNumber: 'Flat 102', status: 'Delivered' as const },
-            { flatNumber: 'Flat 103', status: 'Pending' as const },
-          ];
+    const assignmentIds = incomingAssignments.map((a) => a._id);
+    const partnerUserIds = incomingAssignments
+      .map((a) => {
+        const partner = a.partnerId as unknown as { userId?: { _id?: unknown } } | undefined;
+        return partner?.userId?._id ? String(partner.userId._id) : '';
+      })
+      .filter(Boolean);
+
+    const [pickupStops, packages, partnerProfiles] = await Promise.all([
+      assignmentIds.length > 0
+        ? DeliveryStopModel.find({
+            assignmentId: { $in: assignmentIds },
+            stopType: 'PICKUP',
+          }).lean()
+        : Promise.resolve([]),
+      assignmentIds.length > 0
+        ? DeliveryPackageModel.find({ assignmentId: { $in: assignmentIds } }).lean()
+        : Promise.resolve([]),
+      partnerUserIds.length > 0
+        ? UserProfileModel.find({ userId: { $in: partnerUserIds } }).lean()
+        : Promise.resolve([]),
+    ]);
+
+    const partnerProfileByUserId = new Map(
+      partnerProfiles.map((p) => [String(p.userId), p])
+    );
+
+    // Privacy-safe building delivery overview (omits item names, prices, and customer phone numbers)
+    const incomingDeliveries = incomingAssignments.map((assignment) => {
+      const partner = assignment.partnerId as unknown as
+        | {
+            partnerCode?: string;
+            vehicleType?: string;
+            vehicleNumber?: string;
+            userId?: { _id?: unknown; phone?: string };
+          }
+        | undefined;
+      const partnerUid = partner?.userId?._id ? String(partner.userId._id) : '';
+      const partnerProfile = partnerUid
+        ? partnerProfileByUserId.get(partnerUid)
+        : undefined;
+      const assignmentShops = pickupStops
+        .filter((stop) => String(stop.assignmentId) === String(assignment._id))
+        .map((stop) => stop.title);
+      const pkgsCount = packages.filter(
+        (pkg) => String(pkg.assignmentId) === String(assignment._id)
+      ).length;
+
+      return {
+        assignmentId: String(assignment._id),
+        orderNumber: assignment.orderNumber,
+        dropFlatLabel: assignment.dropTitle.split(',')[0] ?? 'Resident Flat',
+        shopSummary:
+          assignmentShops.length > 0 ? assignmentShops.join(' + ') : 'Local Shop',
+        packagesCount: pkgsCount || 1,
+        partnerName: partnerProfile?.fullName ?? 'Awaiting Partner Claim',
+        partnerPhone: partner?.userId?.phone ?? '',
+        partnerVehicle: partner?.vehicleType
+          ? partner.vehicleNumber
+            ? `${partner.vehicleType} (${partner.vehicleNumber})`
+            : partner.vehicleType
+          : '',
+        etaMinutes: assignment.estMinutes,
+        status: assignment.status,
+        statusLabel:
+          ASSIGNMENT_TO_BUILDING_STAGE[assignment.status] ?? assignment.tagLabel,
+      };
+    });
+
+    const floorDeliveries = incomingAssignments.map((assignment) => ({
+      flatNumber: assignment.dropTitle.split(',')[0] ?? 'Flat',
+      status:
+        assignment.status === 'DELIVERED'
+          ? ('Delivered' as const)
+          : assignment.status === 'OUT_FOR_DELIVERY' ||
+              assignment.status === 'PICKED_UP' ||
+              assignment.status === 'ACCEPTED'
+            ? ('Out for Delivery' as const)
+            : ('Pending' as const),
+    }));
 
     return {
       buildingName: building.name,
@@ -137,6 +226,7 @@ export const buildingsService = {
         capacityCount: slot.capacityCount,
         status: slot.isActive ? ('Active' as const) : ('Open' as const),
       })),
+      incomingDeliveries,
       floorDeliveries,
       announcements: announcements.map((ann) => ({
         id: String(ann._id),

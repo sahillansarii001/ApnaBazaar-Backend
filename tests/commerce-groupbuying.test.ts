@@ -284,5 +284,73 @@ describe('Vendor Approval, Inventory, Group Buying, Multi-Shop Checkout & Paymen
       .send({ decision: 'APPROVED' });
     expect(refundDecisionRes.status).toBe(200);
     expect(refundDecisionRes.body.data.status).toBe('PROCESSED');
+
+    // Super Admin overview exposes full multi-shop order audit breakdown
+    const adminOverviewRes = await request(app)
+      .get('/api/v1/admin/overview')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminOverviewRes.status).toBe(200);
+    const inspectedOrder = (adminOverviewRes.body.data.orders as Array<{
+      orderNumber: string;
+      customerPhone?: string;
+      deliveryAddress?: string;
+      shopOrders?: Array<{ items: unknown[]; subtotal: number; netShopAmount: number }>;
+      timeline?: unknown[];
+      platformCommission?: number;
+    }>).find((o) => o.orderNumber === createdOrder.orderNumber);
+    expect(inspectedOrder).toBeDefined();
+    expect(inspectedOrder!.shopOrders?.length).toBe(shopOrders.length);
+    expect(inspectedOrder!.shopOrders?.length).toBeGreaterThanOrEqual(2);
+    expect(inspectedOrder!.shopOrders?.[0].items.length).toBeGreaterThan(0);
+    expect(inspectedOrder!.deliveryAddress).toBeTruthy();
+    expect(inspectedOrder!.timeline?.length).toBeGreaterThan(0);
+    expect(typeof inspectedOrder!.platformCommission).toBe('number');
+
+    // Support & Complaints: Customer submits ticket, Super Admin hydrates, replies, and resolves
+    const createTicketRes = await request(app)
+      .post('/api/v1/support/tickets')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({
+        orderId: String(createdOrder._id),
+        subject: 'Missing pack in delivery bag',
+        description: 'Received 2 bags instead of 3 bags at society gate.',
+        priority: 'HIGH',
+      });
+    expect(createTicketRes.status).toBe(201);
+    const ticketId = String(createTicketRes.body.data._id);
+
+    const adminReplyRes = await request(app)
+      .post(`/api/v1/support/tickets/${ticketId}/replies`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ message: 'Checked with store and initiated replacement dispatch.' });
+    expect(adminReplyRes.status).toBe(201);
+
+    const resolveTicketRes = await request(app)
+      .patch(`/api/v1/support/tickets/${ticketId}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        status: 'RESOLVED',
+        resolutionNote: 'Replacement pack delivered and verified.',
+      });
+    expect(resolveTicketRes.status).toBe(200);
+
+    const supportListRes = await request(app)
+      .get('/api/v1/support/tickets')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(supportListRes.status).toBe(200);
+    const hydratedTicket = (supportListRes.body.data as Array<{
+      _id: string;
+      status: string;
+      orderNumber?: string;
+      customerName?: string;
+      resolutionNote?: string;
+      replies?: Array<{ message: string }>;
+    }>).find((t) => t._id === ticketId);
+    expect(hydratedTicket).toBeDefined();
+    expect(hydratedTicket!.status).toBe('RESOLVED');
+    expect(hydratedTicket!.orderNumber).toBe(createdOrder.orderNumber);
+    expect(hydratedTicket!.customerName).toBeTruthy();
+    expect(hydratedTicket!.resolutionNote).toBe('Replacement pack delivered and verified.');
+    expect(hydratedTicket!.replies?.[0].message).toContain('replacement dispatch');
   });
 });

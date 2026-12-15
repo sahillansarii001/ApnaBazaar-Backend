@@ -127,6 +127,7 @@ export const qrService = {
     };
 
     let pkg: DeliveryPackageDocument | null = null;
+    let extraPackagesToVerify: DeliveryPackageDocument[] = [];
     let assignment: DeliveryAssignmentDocument | null = null;
     let tokenRecord: QRTokenDocument | null = null;
     let tokenRecordId: string | undefined;
@@ -185,7 +186,7 @@ export const qrService = {
 
       tokenRecordId = String(tokenRecord._id);
     } else {
-      // Direct Package Code or Order Number Lookup (e.g., PKG-8602-01, #AB-8602, AB-8602, 8602)
+      // Direct Package Code or Order Number Lookup (e.g., PKG-8602-01, #AB-8602, AB-8602)
       const cleanCode = trimmed.replace(/^#/, '').trim();
       const escapedCode = cleanCode.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
 
@@ -199,9 +200,17 @@ export const qrService = {
         }).lean();
 
         if (orderAssignment) {
-          pkg = await DeliveryPackageModel.findOne({
+          const allOrderPkgs = await DeliveryPackageModel.find({
             assignmentId: orderAssignment._id,
           });
+          if (params.purpose === 'HANDOVER') {
+            const unhanded = allOrderPkgs.filter((p) => !p.handoverVerified);
+            pkg = unhanded[0] ?? allOrderPkgs[0] ?? null;
+            extraPackagesToVerify = unhanded.slice(1);
+          } else {
+            const unpicked = allOrderPkgs.filter((p) => !p.pickupVerified);
+            pkg = unpicked[0] ?? allOrderPkgs[0] ?? null;
+          }
         }
       }
 
@@ -290,6 +299,17 @@ export const qrService = {
       pkg.pickupVerified = true;
     } else if (params.purpose === 'HANDOVER') {
       pkg.handoverVerified = true;
+      for (const siblingPkg of extraPackagesToVerify) {
+        if (siblingPkg.pickupVerified && !siblingPkg.handoverVerified) {
+          siblingPkg.handoverVerified = true;
+          await siblingPkg.save();
+          await recordAttempt({
+            result: 'VERIFIED',
+            packageId: String(siblingPkg._id),
+            note: 'Multi-shop sibling package handover verified with order code',
+          });
+        }
+      }
     }
     await pkg.save();
 
@@ -345,6 +365,36 @@ export const qrService = {
           title: `Order ${assignment.orderNumber} Picked Up`,
           body: 'Your packages passed QR pickup verification and are on the way.',
           category: 'DELIVERY_UPDATE',
+        });
+        emitSocketEvent(`user:${String(customer.userId)}`, 'order:status_updated', {
+          orderId: String(assignment.orderId),
+          status: 'PICKED_UP',
+        });
+      }
+
+      emitSocketEvent('admin:operations', 'order:status_updated', {
+        orderId: String(assignment.orderId),
+        status: 'PICKED_UP',
+      });
+      if (assignment.buildingId) {
+        emitSocketEvent(
+          `building:${String(assignment.buildingId)}`,
+          'building:delivery_updated',
+          {
+            orderId: String(assignment.orderId),
+            status: 'PICKED_UP',
+          }
+        );
+      }
+      const shopOrdersPicked = await ShopOrderModel.find({
+        orderId: assignment.orderId,
+      })
+        .select('shopId')
+        .lean();
+      for (const so of shopOrdersPicked) {
+        emitSocketEvent(`shop:${String(so.shopId)}`, 'order:status_updated', {
+          orderId: String(assignment.orderId),
+          status: 'PICKED_UP',
         });
       }
     }
