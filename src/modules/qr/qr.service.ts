@@ -244,22 +244,38 @@ export const qrService = {
 
     if (params.purpose === 'PICKUP' && pkg.pickupVerified) {
       await recordAttempt({
-        result: 'ALREADY_SCANNED',
+        result: 'VERIFIED',
         qrTokenId: tokenRecordId,
         packageId: String(pkg._id),
         note: 'Package already verified for pickup',
       });
-      throw new ConflictError(`Package ${pkg.packageCode} has already been verified for pickup`, 'QR_ALREADY_SCANNED');
+      return {
+        verified: true,
+        purpose: params.purpose,
+        packageId: String(pkg._id),
+        packageCode: pkg.packageCode,
+        verifiedAt: new Date().toISOString(),
+        pickupVerified: true,
+        handoverVerified: pkg.handoverVerified,
+      };
     }
 
     if (params.purpose === 'HANDOVER' && pkg.handoverVerified) {
       await recordAttempt({
-        result: 'ALREADY_SCANNED',
+        result: 'VERIFIED',
         qrTokenId: tokenRecordId,
         packageId: String(pkg._id),
         note: 'Package already verified for handover',
       });
-      throw new ConflictError(`Package ${pkg.packageCode} has already been verified for customer handover`, 'QR_ALREADY_SCANNED');
+      return {
+        verified: true,
+        purpose: params.purpose,
+        packageId: String(pkg._id),
+        packageCode: pkg.packageCode,
+        verifiedAt: new Date().toISOString(),
+        pickupVerified: pkg.pickupVerified,
+        handoverVerified: true,
+      };
     }
 
     if (params.purpose === 'HANDOVER' && !pkg.pickupVerified) {
