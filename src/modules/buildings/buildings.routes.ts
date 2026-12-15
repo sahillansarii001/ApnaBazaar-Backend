@@ -17,6 +17,9 @@ const addFloorSchema = z.object({
 
 const addFlatSchema = z.object({
   flatNumber: z.string().trim().min(1),
+  residentName: z.string().trim().optional(),
+  occupancyType: z.enum(['Owner', 'Renter', 'Vacant']).optional(),
+  phone: z.string().trim().optional(),
 });
 
 const updateProfileSchema = z.object({
@@ -83,7 +86,7 @@ buildingsRouter.post(
     const flat = await buildingsService.addFlat(
       principal.buildingId!,
       String(req.params.floorId),
-      body.flatNumber
+      body
     );
     sendCreated(res, flat, 'Flat created');
   })

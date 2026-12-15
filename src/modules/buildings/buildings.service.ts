@@ -161,16 +161,26 @@ export const buildingsService = {
     });
   },
 
-  async addFlat(buildingId: string, floorId: string, flatNumber: string) {
+  async addFlat(
+    buildingId: string,
+    floorId: string,
+    payload: { flatNumber: string; residentName?: string; occupancyType?: 'Owner' | 'Renter' | 'Vacant'; phone?: string } | string
+  ) {
     const floor = await BuildingFloorModel.findOne({ _id: floorId, buildingId }).lean();
     if (!floor) throw new NotFoundError('Floor not found in building');
+
+    const flatNumber = typeof payload === 'string' ? payload : payload.flatNumber;
+    const residentName = typeof payload === 'string' ? 'Unassigned' : (payload.residentName?.trim() || 'Unassigned');
+    const occupancyType = typeof payload === 'string' ? 'Vacant' : (payload.occupancyType || 'Vacant');
+    const occupancyStatus = occupancyType === 'Vacant' ? 'VACANT' : 'VERIFIED';
+    const finalResidentName = occupancyStatus === 'VACANT' ? 'Unassigned' : `${residentName} (${occupancyType})`;
 
     return FlatModel.create({
       buildingId,
       floorId: floor._id,
       flatNumber: flatNumber.trim(),
-      residentName: 'Unassigned',
-      occupancyStatus: 'VACANT',
+      residentName: finalResidentName,
+      occupancyStatus,
     });
   },
 
