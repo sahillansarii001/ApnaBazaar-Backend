@@ -26,13 +26,13 @@ import {
 } from '@/models';
 import { notificationsService } from '@/modules/notifications/notifications.service';
 import { recordAuditEvent } from '@/services/auditService';
+import { updateAccountProfileDetails } from '@/services/userProfileService';
 import {
   BadRequestError,
-  ConflictError,
   ForbiddenError,
   NotFoundError,
 } from '@/utils/errors';
-import { maskPhoneNumber, extractInitials, normalizeIndianPhone } from '@/utils/phone';
+import { maskPhoneNumber, extractInitials } from '@/utils/phone';
 
 const ROLE_DISPLAY_LABEL: Record<RoleType, string> = {
   CUSTOMER: 'Customer',
@@ -611,128 +611,14 @@ export const adminService = {
     vehicleType?: string;
     vehicleNumber?: string;
   }) {
-    const user = await UserModel.findOne({
-      _id: params.userId,
-      deletedAt: { $exists: false },
-    });
-    if (!user) throw new NotFoundError('User not found');
-
-    if (params.phone !== undefined) {
-      const normalizedPhone = normalizeIndianPhone(params.phone);
-      if (normalizedPhone !== user.phone) {
-        const phoneTaken = await UserModel.findOne({
-          _id: { $ne: user._id },
-          phone: normalizedPhone,
-          deletedAt: { $exists: false },
-        }).lean();
-        if (phoneTaken) {
-          throw new ConflictError('Another user already uses this phone number');
-        }
-        user.phone = normalizedPhone;
-      }
-    }
-
-    if (params.email !== undefined) {
-      const trimmedEmail = params.email.trim().toLowerCase();
-      if (trimmedEmail) {
-        if (trimmedEmail !== (user.email ?? '').toLowerCase()) {
-          const emailTaken = await UserModel.findOne({
-            _id: { $ne: user._id },
-            email: trimmedEmail,
-            deletedAt: { $exists: false },
-          }).lean();
-          if (emailTaken) {
-            throw new ConflictError('Another user already uses this email address');
-          }
-        }
-        user.email = trimmedEmail;
-      }
-    }
-
-    await user.save();
-
-    const existingProfile = await UserProfileModel.findOne({ userId: user._id });
-    const nextFirst = params.firstName?.trim() ?? existingProfile?.firstName ?? '';
-    const nextLast = params.lastName?.trim() ?? existingProfile?.lastName ?? '';
-    const resolvedFullName =
-      params.fullName?.trim() ||
-      [nextFirst, nextLast].filter(Boolean).join(' ').trim() ||
-      existingProfile?.fullName ||
-      'Apna Bazaar User';
-    if (resolvedFullName.length < 2) {
-      throw new BadRequestError('Full name must be at least 2 characters');
-    }
-
-    const tokens = resolvedFullName.split(/\s+/).filter(Boolean);
-    await UserProfileModel.findOneAndUpdate(
-      { userId: user._id },
-      {
-        $set: {
-          firstName: nextFirst || tokens[0],
-          lastName: nextLast || (tokens.length > 1 ? tokens.slice(1).join(' ') : ''),
-          fullName: resolvedFullName,
-          initials: extractInitials(resolvedFullName),
-        },
-      },
-      { upsert: true, new: true }
-    );
-
-    if (user.primaryRole === 'CUSTOMER' && params.zone?.trim()) {
-      await CustomerModel.findOneAndUpdate(
-        { userId: user._id },
-        { $set: { zone: params.zone.trim() } }
-      );
-    } else if (user.primaryRole === 'VENDOR') {
-      const vendor = await VendorModel.findOneAndUpdate(
-        { userId: user._id },
-        { $set: { ownerName: resolvedFullName } },
-        { new: true }
-      ).lean();
-      if (vendor && (params.shopName?.trim() || params.zone?.trim())) {
-        await ShopModel.findOneAndUpdate(
-          { vendorId: vendor._id },
-          {
-            $set: {
-              ...(params.shopName?.trim() ? { name: params.shopName.trim() } : {}),
-              ...(params.zone?.trim() ? { area: params.zone.trim() } : {}),
-            },
-          }
-        );
-      }
-    } else if (user.primaryRole === 'DELIVERY_PARTNER') {
-      const updates: Record<string, string> = {};
-      if (params.zone?.trim()) updates.zone = params.zone.trim();
-      if (params.vehicleType?.trim()) updates.vehicleType = params.vehicleType.trim();
-      if (params.vehicleNumber !== undefined) updates.vehicleNumber = params.vehicleNumber.trim();
-      if (Object.keys(updates).length > 0) {
-        await DeliveryPartnerModel.findOneAndUpdate(
-          { userId: user._id },
-          { $set: updates }
-        );
-      }
-    } else if (user.primaryRole === 'BUILDING_ADMIN' && params.designation?.trim()) {
-      await BuildingAdminModel.findOneAndUpdate(
-        { userId: user._id },
-        { $set: { designation: params.designation.trim() } }
-      );
-    }
-
-    await recordAuditEvent({
-      actorUserId: params.adminUserId,
+    const { userId, adminUserId, ...updates } = params;
+    return updateAccountProfileDetails({
+      ...updates,
+      targetUserId: userId,
+      actorUserId: adminUserId,
       actorRole: 'SUPER_ADMIN',
-      action: 'USER_DETAILS_UPDATED_BY_ADMIN',
-      resourceType: 'User',
-      resourceId: String(user._id),
-      details: { targetRole: user.primaryRole },
+      auditAction: 'USER_DETAILS_UPDATED_BY_ADMIN',
     });
-
-    return {
-      id: String(user._id),
-      role: ROLE_ENUM_TO_CLIENT_SLUG[user.primaryRole],
-      fullName: resolvedFullName,
-      phone: user.phone,
-      email: user.email ?? '',
-    };
   },
 
   async resetUserPassword(params: {

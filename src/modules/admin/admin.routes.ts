@@ -9,6 +9,7 @@ import { validateBody } from '@/middleware/validateMiddleware';
 import { PlatformSettingModel, ServiceAreaModel, ShopModel } from '@/models';
 import { adminService } from '@/modules/admin/admin.service';
 import { recordAuditEvent } from '@/services/auditService';
+import { profileDetailsUpdateSchema } from '@/services/userProfileService';
 import type { AuthenticatedRequest } from '@/types/api';
 import { sendCreated, sendSuccess } from '@/utils/apiResponse';
 import { asyncHandler } from '@/utils/asyncHandler';
@@ -21,19 +22,6 @@ const vendorDecisionSchema = z.object({
 
 const customerStatusSchema = z.object({
   status: z.enum(['active', 'blocked']),
-});
-
-const updateUserDetailsSchema = z.object({
-  firstName: z.string().trim().min(1).max(60).optional(),
-  lastName: z.string().trim().max(60).optional(),
-  fullName: z.string().trim().min(2).max(120).optional(),
-  phone: z.string().trim().min(10).max(16).optional(),
-  email: z.string().trim().email().optional().or(z.literal('')),
-  zone: z.string().trim().min(2).max(120).optional(),
-  shopName: z.string().trim().min(2).max(160).optional(),
-  designation: z.string().trim().min(2).max(80).optional(),
-  vehicleType: z.string().trim().min(2).max(60).optional(),
-  vehicleNumber: z.string().trim().max(40).optional(),
 });
 
 const resetUserPasswordSchema = z.object({
@@ -151,10 +139,10 @@ adminRouter.patch(
 
 adminRouter.patch(
   '/users/:userId',
-  validateBody(updateUserDetailsSchema),
+  validateBody(profileDetailsUpdateSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
-    const body = req.body as z.infer<typeof updateUserDetailsSchema>;
+    const body = req.body as z.infer<typeof profileDetailsUpdateSchema>;
     const updated = await adminService.updateUserDetails({
       userId: String(req.params.userId),
       adminUserId: principal.userId,

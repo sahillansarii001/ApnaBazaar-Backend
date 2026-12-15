@@ -1,3 +1,4 @@
+import bcrypt from 'bcryptjs';
 import request from 'supertest';
 import { createApp } from '@/app';
 import { DeliveryPartnerModel, UserModel } from '@/models';
@@ -502,5 +503,173 @@ describe('Authentication, RBAC & Account Controls', () => {
     expect(dashboardRes.body.data.totalFlatsCount).toBe(96);
     expect(dashboardRes.body.data.declaredFloorsCount).toBe(12);
     expect(dashboardRes.body.data.imageUrl).toBe(sampleBuildingPng);
+  });
+
+  it('allows every role (customer, vendor, delivery, building-admin, super-admin) to update their own profile cleanly and blocks duplicate phones', async () => {
+    const adminReg = await request(app).post('/api/v1/auth/register').send({
+      firstName: 'Kavita',
+      lastName: 'Menon',
+      designation: 'Treasurer',
+      phone: '9845661100',
+      email: 'kavita.menon@apnabazaar.local',
+      password: 'Password123!',
+      role: 'building-admin',
+      buildingName: 'Palm Grove',
+      societyFullName: 'Palm Grove Association',
+    });
+    expect(adminReg.status).toBe(201);
+    const buildingAdminToken = adminReg.body.data.token as string;
+
+    const customerReg = await request(app).post('/api/v1/auth/register').send({
+      firstName: 'Amit',
+      lastName: 'Patel',
+      phone: '9845661101',
+      email: 'amit.patel@apnabazaar.local',
+      password: 'Password123!',
+      role: 'customer',
+      buildingName: 'Palm Grove',
+      flatNumber: 'B-201',
+    });
+    expect(customerReg.status).toBe(201);
+    const customerToken = customerReg.body.data.token as string;
+
+    const vendorReg = await request(app).post('/api/v1/auth/register').send({
+      firstName: 'Suresh',
+      lastName: 'Gupta',
+      shopName: 'Gupta Provisions',
+      phone: '9845661102',
+      email: 'suresh.gupta@apnabazaar.local',
+      password: 'Password123!',
+      role: 'vendor',
+      address: {
+        label: 'Shop',
+        street: '100 Feet Road',
+        area: 'Indiranagar',
+        city: 'Bengaluru',
+        state: 'Karnataka',
+        pinCode: '560038',
+      },
+    });
+    expect(vendorReg.status).toBe(201);
+    const vendorToken = vendorReg.body.data.token as string;
+
+    const deliveryReg = await request(app).post('/api/v1/auth/register').send({
+      firstName: 'Manoj',
+      lastName: 'Yadav',
+      phone: '9845661103',
+      email: 'manoj.yadav@apnabazaar.local',
+      password: 'Password123!',
+      role: 'delivery',
+    });
+    expect(deliveryReg.status).toBe(201);
+    const deliveryToken = deliveryReg.body.data.token as string;
+
+    const superAdminHash = await bcrypt.hash('Password123!', 10);
+    const superAdminUser = await UserModel.create({
+      phone: '+91 98456 61109',
+      email: 'root.ops@apnabazaar.local',
+      passwordHash: superAdminHash,
+      primaryRole: 'SUPER_ADMIN',
+      accountStatus: 'ACTIVE',
+    });
+    expect(superAdminUser).toBeTruthy();
+
+    // Conflict check: Customer cannot steal Vendor phone number
+    const conflictRes = await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ phone: '9845661102' });
+    expect(conflictRes.status).toBe(409);
+
+    // 1) Customer self-profile edit
+    const updatedCustomer = await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({
+        firstName: 'Amitabh',
+        lastName: 'Patel',
+        phone: '9845662201',
+        email: 'amitabh.updated@apnabazaar.local',
+        zone: 'Koramangala',
+      });
+    expect(updatedCustomer.status).toBe(200);
+    expect(updatedCustomer.body.data.fullName).toBe('Amitabh Patel');
+    expect(updatedCustomer.body.data.phone).toBe('+919845662201');
+    expect(updatedCustomer.body.data.email).toBe('amitabh.updated@apnabazaar.local');
+    expect(updatedCustomer.body.data.zone).toBe('Koramangala');
+
+    // 2) Vendor self-profile edit (name + shop name + area)
+    const updatedVendor = await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${vendorToken}`)
+      .send({
+        firstName: 'Suresh',
+        lastName: 'K. Gupta',
+        shopName: 'Gupta Super Bazaar',
+        zone: 'HAL 2nd Stage',
+      });
+    expect(updatedVendor.status).toBe(200);
+    expect(updatedVendor.body.data.fullName).toBe('Suresh K. Gupta');
+    expect(updatedVendor.body.data.shopName).toBe('Gupta Super Bazaar');
+    expect(updatedVendor.body.data.zone).toBe('HAL 2nd Stage');
+
+    // 3) Delivery Partner self-profile edit (vehicle + zone)
+    const updatedDelivery = await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${deliveryToken}`)
+      .send({
+        firstName: 'Manoj',
+        lastName: 'Kumar',
+        zone: 'Domlur',
+        vehicleType: 'Electric Scooter',
+        vehicleNumber: 'KA-03-EV-8812',
+      });
+    expect(updatedDelivery.status).toBe(200);
+    expect(updatedDelivery.body.data.fullName).toBe('Manoj Kumar');
+    expect(updatedDelivery.body.data.zone).toBe('Domlur');
+    expect(updatedDelivery.body.data.vehicleType).toBe('Electric Scooter');
+    expect(updatedDelivery.body.data.vehicleNumber).toBe('KA-03-EV-8812');
+
+    // 4) Building Admin self-profile edit (designation + email)
+    const updatedBuildingAdmin = await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${buildingAdminToken}`)
+      .send({
+        firstName: 'Kavita',
+        lastName: 'R. Menon',
+        designation: 'President',
+        email: 'kavita.president@apnabazaar.local',
+      });
+    expect(updatedBuildingAdmin.status).toBe(200);
+    expect(updatedBuildingAdmin.body.data.fullName).toBe('Kavita R. Menon');
+    expect(updatedBuildingAdmin.body.data.designation).toBe('President');
+    expect(updatedBuildingAdmin.body.data.email).toBe('kavita.president@apnabazaar.local');
+
+    // Verify /auth/me persists updates cleanly
+    const verifyMe = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${updatedDelivery.body.data.token as string}`);
+    expect(verifyMe.status).toBe(200);
+    expect(verifyMe.body.data.fullName).toBe('Manoj Kumar');
+    expect(verifyMe.body.data.vehicleNumber).toBe('KA-03-EV-8812');
+
+    // 5) Super Admin self-profile edit via login
+    const superLogin = await request(app).post('/api/v1/auth/login').send({
+      identifier: 'root.ops@apnabazaar.local',
+      password: 'Password123!',
+    });
+    expect(superLogin.status).toBe(200);
+    const updatedSuperAdmin = await request(app)
+      .patch('/api/v1/users/me')
+      .set('Authorization', `Bearer ${superLogin.body.data.token as string}`)
+      .send({
+        firstName: 'Platform',
+        lastName: 'Director',
+        email: 'director@apnabazaar.local',
+      });
+    expect(updatedSuperAdmin.status).toBe(200);
+    expect(updatedSuperAdmin.body.data.role).toBe('super-admin');
+    expect(updatedSuperAdmin.body.data.fullName).toBe('Platform Director');
+    expect(updatedSuperAdmin.body.data.email).toBe('director@apnabazaar.local');
   });
 });

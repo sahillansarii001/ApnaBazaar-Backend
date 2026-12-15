@@ -88,6 +88,11 @@ export interface ClientUserSessionPayload {
   buildingName: string;
   flatLabel: string;
   addressLine: string;
+  zone?: string;
+  shopName?: string;
+  vehicleType?: string;
+  vehicleNumber?: string;
+  designation?: string;
   hasSavedAddress?: boolean;
   token: string;
 }
@@ -192,6 +197,11 @@ async function buildHydratedSessionPayload(
   let buildingName = 'Apna बाजार HQ';
   let flatLabel = 'Bengaluru Operations';
   let addressLine = 'Central Operations Control';
+  let zone: string | undefined;
+  let shopName: string | undefined;
+  let vehicleType: string | undefined;
+  let vehicleNumber: string | undefined;
+  let designation: string | undefined;
   let hasSavedAddress = true;
   let approvalStatus: ApprovalStatus | undefined;
 
@@ -208,6 +218,7 @@ async function buildHydratedSessionPayload(
       ? `${defaultAddress.flatNumber}, ${defaultAddress.area}, ${defaultAddress.city}`
       : 'Tap to add flat & building before checkout';
     addressLine = defaultAddress?.street ?? 'Bengaluru Delivery Zone';
+    zone = customer.zone;
   } else if (activeRole === 'VENDOR' && vendor) {
     const shop = await ShopModel.findOne({ vendorId: vendor._id }).lean();
     approvalStatus = shop?.isSuspended
@@ -216,16 +227,22 @@ async function buildHydratedSessionPayload(
     buildingName = shop?.addressLine ?? 'Indiranagar, Bengaluru';
     flatLabel = shop?.area ?? 'Indiranagar';
     addressLine = shop?.addressLine ?? 'Local Kirana Shop';
+    shopName = shop?.name;
+    zone = shop?.area;
   } else if (activeRole === 'DELIVERY_PARTNER' && partner) {
     approvalStatus = partner.verificationStatus;
     buildingName = partner.zone;
     flatLabel = `Partner ID • ${partner.partnerCode}`;
     addressLine = partner.zone;
+    zone = partner.zone;
+    vehicleType = partner.vehicleType;
+    vehicleNumber = partner.vehicleNumber;
   } else if (activeRole === 'BUILDING_ADMIN' && buildingAdmin) {
     const building = await BuildingModel.findById(buildingAdmin.buildingId).lean();
     buildingName = building?.societyFullName ?? 'Green Heights Society';
     flatLabel = building?.area ?? 'Indiranagar';
     addressLine = building?.addressLine ?? '100 Feet Road, Indiranagar';
+    designation = buildingAdmin.designation;
   }
 
   const nameTokens = (profile?.fullName ?? 'Apna Bazaar User').trim().split(/\s+/);
@@ -241,6 +258,11 @@ async function buildHydratedSessionPayload(
     buildingName,
     flatLabel,
     addressLine,
+    ...(zone ? { zone } : {}),
+    ...(shopName ? { shopName } : {}),
+    ...(vehicleType ? { vehicleType } : {}),
+    ...(vehicleNumber !== undefined ? { vehicleNumber } : {}),
+    ...(designation ? { designation } : {}),
     hasSavedAddress,
     token,
   };

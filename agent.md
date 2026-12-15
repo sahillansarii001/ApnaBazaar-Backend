@@ -44,7 +44,7 @@ Key relationships:
 ## 5. API Modules & Mounted Endpoints (`/api/v1`)
 
 - `/auth` (`auth.routes.ts`): Register, role-verified login, OTP request/verify, password reset request/confirm, logout, and `/me`.
-- `/users` (`users.routes.ts`): Profile update and password change.
+- `/users` (`users.routes.ts`): Authenticated self-service profile read/update (`GET / PATCH /users/me`) across all five roles returning fresh hydrated sessions, and notification preferences.
 - `/customers` (`customers.routes.ts`): Personalized catalog snapshot, saved addresses CRUD + default flag, wishlist toggle, and geocoding/serviceability lookup.
 - `/vendors` (`vendors.routes.ts`): Isolated vendor dashboard, open/closed toggle, shop order status transitions and rejection, payout ledger, and withdrawal requests.
 - `/shops` (`shops.routes.ts`): Shop listing, nearby distance sorting, serviceability check, profile editing, operating hours, and KYC document uploads.
@@ -124,6 +124,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/middleware/rateLimitMiddleware.ts`: Configurable Express rate limiters for auth attempts and general API traffic.
 - `src/middleware/validateMiddleware.ts`: Reusable Zod request body, query, and path param validation middleware.
 - `src/services/auditService.ts`: Writes immutable `AuditLog` entries for sensitive admin, moderation, refund, and KYC actions.
+- `src/services/userProfileService.ts`: Shared Zod validation schema (`profileDetailsUpdateSchema`) and unified profile/role-entity update service (`updateAccountProfileDetails`) enforcing unique phone/email checks and role metadata sync for both self-service `/users/me` and Super Admin user edits.
 - `src/sockets/socketGateway.ts`: Authenticated Socket.IO server managing role/resource rooms and real-time event emission (`emitSocketEvent`).
 - `src/types/api.ts`: Request/principal TypeScript interfaces (`AuthenticatedPrincipal`, `AuthenticatedRequest`, paginated metadata types).
 - `src/utils/apiResponse.ts`: Standard `{ success, message, data, meta, timestamp }` response builders (`sendSuccess`, `sendCreated`).
@@ -153,7 +154,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 
 ### API Feature Modules (`src/modules/`)
 - `src/modules/admin/admin.routes.ts`: Super Admin REST routes for user management (`/users/:userId`, `/users/:userId/status`, `/users/:userId/password`), legacy customer status, KYC decisions, buildings, refunds, and analytics overview.
-- `src/modules/admin/admin.service.ts`: Platform aggregation queries returning role-differentiated non-admin `users` (`Customer`, `Vendor`, `Delivery Partner`, `Building Admin`), profile editing, admin password reset (with audit logging & Supabase sync), account lock/unlock logic, and KYC review transactions with audit logs.
+- `src/modules/admin/admin.service.ts`: Platform aggregation queries returning role-differentiated non-admin `users` (`Customer`, `Vendor`, `Delivery Partner`, `Building Admin`), profile editing via `userProfileService`, admin password reset (with audit logging & Supabase sync), account lock/unlock logic, and KYC review transactions with audit logs.
 - `src/modules/analytics/analytics.routes.ts`: Revenue, GMV chart, group-buy adoption ratio, and top shop analytics routes.
 - `src/modules/announcements/announcements.routes.ts`: Society notice creation, update, deletion, and resident broadcast listing routes.
 - `src/modules/auth/auth.routes.ts`: Auth HTTP endpoints (`/register`, `/register/otp/request`, `/register/otp/verify`, `/digilocker/*`, `/login`, `/otp/*`, `/me`, `/logout`).
@@ -189,7 +190,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/modules/shops/shops.routes.ts`: Nearby shop search, serviceability check, operating hours, and merchant KYC submission routes.
 - `src/modules/support/support.routes.ts`: Customer complaint ticketing, replies, and admin resolution routes.
 - `src/modules/uploads/uploads.routes.ts`: Authenticated file upload endpoint storing images/KYC docs via `cloudinaryAdapter`.
-- `src/modules/users/users.routes.ts`: Shared user profile and security endpoints across all roles.
+- `src/modules/users/users.routes.ts`: Shared self-service user profile endpoints (`GET / PATCH /users/me` returning hydrated sessions across all 5 roles) and notification preference updates.
 - `src/modules/vendors/vendors.routes.ts`: Vendor dashboard, shop toggle, order transition/reject, payout ledger, and withdrawal routes.
 - `src/modules/vendors/vendors.service.ts`: Vendor-scoped query isolation ensuring merchants only inspect and fulfill their own `ShopOrder`s.
 
