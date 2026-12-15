@@ -123,55 +123,91 @@ export const qrService = {
       });
     };
 
-    if (!verifySignedQrStructure(trimmed)) {
-      await recordAttempt({
-        result: 'INVALID_TOKEN',
-        note: 'Malformed or forged QR signature',
+    let pkg: any;
+    let assignment: any;
+    let tokenRecordId: string | undefined;
+
+    if (verifySignedQrStructure(trimmed)) {
+      const tokenHash = hashQrToken(trimmed);
+      const tokenRecord = await QRTokenModel.findOne({ tokenHash });
+
+      if (!tokenRecord || tokenRecord.purpose !== params.purpose) {
+        await recordAttempt({
+          result: 'INVALID_TOKEN',
+          qrTokenId: tokenRecord ? String(tokenRecord._id) : undefined,
+          packageId: tokenRecord ? String(tokenRecord.packageId) : undefined,
+          note: 'Unknown token or purpose mismatch',
+        });
+        throw new BadRequestError('QR token is invalid for this verification stage', 'QR_INVALID');
+      }
+
+      if (tokenRecord.revokedAt || tokenRecord.expiresAt.getTime() <= Date.now()) {
+        await recordAttempt({
+          result: 'EXPIRED',
+          qrTokenId: String(tokenRecord._id),
+          packageId: String(tokenRecord.packageId),
+          note: tokenRecord.revokedAt ? 'Token revoked' : 'Token expired',
+        });
+        throw new BadRequestError('QR token has expired or been revoked', 'QR_EXPIRED');
+      }
+
+      if (tokenRecord.usedAt || tokenRecord.scanCount >= 1) {
+        await recordAttempt({
+          result: 'ALREADY_SCANNED',
+          qrTokenId: String(tokenRecord._id),
+          packageId: String(tokenRecord.packageId),
+          note: 'Duplicate scan rejected',
+        });
+        throw new ConflictError('QR code has already been scanned', 'QR_ALREADY_SCANNED');
+      }
+
+      pkg = await DeliveryPackageModel.findById(tokenRecord.packageId);
+      if (!pkg) {
+        throw new NotFoundError('Associated package not found');
+      }
+
+      assignment = await DeliveryAssignmentModel.findById(pkg.assignmentId);
+      if (!assignment) {
+        throw new NotFoundError('Delivery assignment not found');
+      }
+
+      tokenRecord.usedAt = new Date();
+      tokenRecord.scanCount += 1;
+      await tokenRecord.save();
+      tokenRecordId = String(tokenRecord._id);
+    } else {
+      // Direct Package Code Verification (e.g., PKG-8602-01)
+      const cleanCode = trimmed.replace(/[^A-Za-z0-9-]/g, '');
+      pkg = await DeliveryPackageModel.findOne({
+        packageCode: { $regex: new RegExp(`^${cleanCode}$`, 'i') },
       });
-      throw new BadRequestError('Invalid QR token signature', 'QR_INVALID');
-    }
 
-    const tokenHash = hashQrToken(trimmed);
-    const tokenRecord = await QRTokenModel.findOne({ tokenHash });
+      if (!pkg && params.deliveryPartnerId) {
+        const activeAssignment = await DeliveryAssignmentModel.findOne({
+          partnerId: params.deliveryPartnerId,
+          status: { $in: ['ACCEPTED', 'PICKED_UP', 'OUT_FOR_DELIVERY'] },
+        }).lean();
 
-    if (!tokenRecord || tokenRecord.purpose !== params.purpose) {
-      await recordAttempt({
-        result: 'INVALID_TOKEN',
-        qrTokenId: tokenRecord ? String(tokenRecord._id) : undefined,
-        packageId: tokenRecord ? String(tokenRecord.packageId) : undefined,
-        note: 'Unknown token or purpose mismatch',
-      });
-      throw new BadRequestError('QR token is invalid for this verification stage', 'QR_INVALID');
-    }
+        if (activeAssignment) {
+          pkg = await DeliveryPackageModel.findOne({
+            assignmentId: activeAssignment._id,
+            packageCode: { $regex: new RegExp(cleanCode, 'i') },
+          });
+        }
+      }
 
-    if (tokenRecord.revokedAt || tokenRecord.expiresAt.getTime() <= Date.now()) {
-      await recordAttempt({
-        result: 'EXPIRED',
-        qrTokenId: String(tokenRecord._id),
-        packageId: String(tokenRecord.packageId),
-        note: tokenRecord.revokedAt ? 'Token revoked' : 'Token expired',
-      });
-      throw new BadRequestError('QR token has expired or been revoked', 'QR_EXPIRED');
-    }
+      if (!pkg) {
+        await recordAttempt({
+          result: 'INVALID_TOKEN',
+          note: 'Malformed signature or unrecognized package code',
+        });
+        throw new BadRequestError(`Unrecognized package code '${trimmed}'. Verify the package label and retry.`, 'QR_INVALID');
+      }
 
-    if (tokenRecord.usedAt || tokenRecord.scanCount >= 1) {
-      await recordAttempt({
-        result: 'ALREADY_SCANNED',
-        qrTokenId: String(tokenRecord._id),
-        packageId: String(tokenRecord.packageId),
-        note: 'Duplicate scan rejected',
-      });
-      throw new ConflictError('QR code has already been scanned', 'QR_ALREADY_SCANNED');
-    }
-
-    const pkg = await DeliveryPackageModel.findById(tokenRecord.packageId);
-    if (!pkg) {
-      throw new NotFoundError('Associated package not found');
-    }
-
-    const assignment = await DeliveryAssignmentModel.findById(pkg.assignmentId);
-    if (!assignment) {
-      throw new NotFoundError('Delivery assignment not found');
+      assignment = await DeliveryAssignmentModel.findById(pkg.assignmentId);
+      if (!assignment) {
+        throw new NotFoundError('Delivery assignment not found');
+      }
     }
 
     const isAuthorizedPartner =
@@ -183,7 +219,7 @@ export const qrService = {
     if (!isAuthorizedPartner && !isAdmin) {
       await recordAttempt({
         result: 'UNAUTHORISED',
-        qrTokenId: String(tokenRecord._id),
+        qrTokenId: tokenRecordId,
         packageId: String(pkg._id),
         note: 'Scanner not assigned to this delivery package',
       });
@@ -193,15 +229,31 @@ export const qrService = {
       );
     }
 
+    if (params.purpose === 'PICKUP' && pkg.pickupVerified) {
+      await recordAttempt({
+        result: 'ALREADY_SCANNED',
+        qrTokenId: tokenRecordId,
+        packageId: String(pkg._id),
+        note: 'Package already verified for pickup',
+      });
+      throw new ConflictError(`Package ${pkg.packageCode} has already been verified for pickup`, 'QR_ALREADY_SCANNED');
+    }
+
+    if (params.purpose === 'HANDOVER' && pkg.handoverVerified) {
+      await recordAttempt({
+        result: 'ALREADY_SCANNED',
+        qrTokenId: tokenRecordId,
+        packageId: String(pkg._id),
+        note: 'Package already verified for handover',
+      });
+      throw new ConflictError(`Package ${pkg.packageCode} has already been verified for customer handover`, 'QR_ALREADY_SCANNED');
+    }
+
     if (params.purpose === 'HANDOVER' && !pkg.pickupVerified) {
       throw new BadRequestError(
         'Package must complete shop pickup verification before customer handover'
       );
     }
-
-    tokenRecord.usedAt = new Date();
-    tokenRecord.scanCount += 1;
-    await tokenRecord.save();
 
     if (params.purpose === 'PICKUP') {
       pkg.pickupVerified = true;
@@ -212,7 +264,7 @@ export const qrService = {
 
     await recordAttempt({
       result: 'VERIFIED',
-      qrTokenId: String(tokenRecord._id),
+      qrTokenId: tokenRecordId,
       packageId: String(pkg._id),
       note: `${params.purpose} verified cleanly`,
     });
@@ -271,7 +323,7 @@ export const qrService = {
       packageId: String(pkg._id),
       packageCode: pkg.packageCode,
       purpose: params.purpose,
-      verifiedAt: tokenRecord.usedAt.toISOString(),
+      verifiedAt: new Date().toISOString(),
     });
 
     return {
@@ -279,7 +331,7 @@ export const qrService = {
       purpose: params.purpose,
       packageId: String(pkg._id),
       packageCode: pkg.packageCode,
-      verifiedAt: tokenRecord.usedAt.toISOString(),
+      verifiedAt: new Date().toISOString(),
       pickupVerified: pkg.pickupVerified,
       handoverVerified: pkg.handoverVerified,
     };
