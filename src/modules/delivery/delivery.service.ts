@@ -219,6 +219,11 @@ export const deliveryService = {
     if (!partner || partner.verificationStatus !== 'APPROVED') {
       throw new ForbiddenError('Verified delivery partner account required');
     }
+    if (!partner.isOnline) {
+      throw new BadRequestError(
+        'You are currently offline. Switch duty status to Online to accept delivery assignments'
+      );
+    }
 
     const activeCount = await DeliveryAssignmentModel.countDocuments({
       partnerId: partner._id,
