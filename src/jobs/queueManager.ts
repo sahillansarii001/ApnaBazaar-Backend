@@ -71,9 +71,9 @@ export async function initializeQueues(handlers: {
       connectionOption
     );
 
-    logger.info('BullMQ queues initialized with Redis connection');
+    logger.info('Background Queues Connected Successfully (Redis BullMQ)');
   } else {
-    logger.info('REDIS_URL unset; running notification and deadline queues with in-process fallback');
+    logger.info('Background Queues Running (In-Process Mode)');
   }
 
   if (env.NODE_ENV !== 'test') {

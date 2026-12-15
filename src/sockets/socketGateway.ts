@@ -134,7 +134,7 @@ export function initializeSocketGateway(httpServer: HttpServer): SocketIOServer 
     });
 
     socket.on('disconnect', () => {
-      logger.debug({ userId: principal.userId }, 'Socket disconnected');
+      logger.debug('Socket Client Disconnected');
     });
   });
 

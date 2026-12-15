@@ -1,5 +1,9 @@
+import bcrypt from 'bcryptjs';
+import { ROLE_ENUM_TO_CLIENT_SLUG, type RoleType } from '@/constants/domainRules';
+import { updateSupabaseUserPassword } from '@/integrations/supabase/supabaseAuthAdapter';
 import {
   AuditLogModel,
+  BuildingAdminModel,
   BuildingModel,
   CouponModel,
   CustomerModel,
@@ -22,8 +26,21 @@ import {
 } from '@/models';
 import { notificationsService } from '@/modules/notifications/notifications.service';
 import { recordAuditEvent } from '@/services/auditService';
-import { NotFoundError } from '@/utils/errors';
-import { maskPhoneNumber, extractInitials } from '@/utils/phone';
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from '@/utils/errors';
+import { maskPhoneNumber, extractInitials, normalizeIndianPhone } from '@/utils/phone';
+
+const ROLE_DISPLAY_LABEL: Record<RoleType, string> = {
+  CUSTOMER: 'Customer',
+  VENDOR: 'Vendor',
+  DELIVERY_PARTNER: 'Delivery Partner',
+  BUILDING_ADMIN: 'Building Admin',
+  SUPER_ADMIN: 'Super Admin',
+};
 
 const APPROVAL_TO_CLIENT: Record<
   string,
@@ -58,6 +75,7 @@ export const adminService = {
   async getPlatformOverview() {
     const [
       customers,
+      vendors,
       shops,
       shopDocs,
       orders,
@@ -66,6 +84,8 @@ export const adminService = {
       partnerDocs,
       campaigns,
       buildings,
+      buildingAdmins,
+      allUsers,
       refunds,
       coupons,
       tickets,
@@ -74,6 +94,7 @@ export const adminService = {
       assignments,
     ] = await Promise.all([
       CustomerModel.find().populate('userId').sort({ createdAt: -1 }).lean(),
+      VendorModel.find().lean(),
       ShopModel.find({ deletedAt: { $exists: false } })
         .populate({ path: 'vendorId', populate: { path: 'userId' } })
         .sort({ createdAt: -1 })
@@ -85,6 +106,8 @@ export const adminService = {
       DeliveryPartnerDocumentModel.find().lean(),
       GroupCampaignModel.find().sort({ createdAt: -1 }).lean(),
       BuildingModel.find({ deletedAt: { $exists: false } }).sort({ createdAt: -1 }).lean(),
+      BuildingAdminModel.find().lean(),
+      UserModel.find({ deletedAt: { $exists: false } }).sort({ createdAt: -1 }).lean(),
       RefundModel.find().sort({ createdAt: -1 }).limit(30).lean(),
       CouponModel.find().sort({ createdAt: -1 }).lean(),
       SupportTicketModel.find().sort({ createdAt: -1 }).limit(30).lean(),
@@ -241,8 +264,128 @@ export const adminService = {
     const totalGmv = orders.reduce((sum, order) => sum + order.payableTotal, 0);
     const groupOrdersCount = orders.filter((o) => o.isGroupOrder).length;
 
+    const todayDateString = new Date().toDateString();
+    const customerByUserId = new Map<string, (typeof customers)[number]>();
+    for (const customer of customers) {
+      const custUser = customer.userId as unknown as { _id?: unknown };
+      const uid = String(custUser?._id ?? customer.userId ?? '');
+      if (uid) customerByUserId.set(uid, customer);
+    }
+
+    const vendorByUserId = new Map(vendors.map((v) => [String(v.userId), v]));
+    const shopByVendorId = new Map<string, (typeof shops)[number]>();
+    for (const shop of shops) {
+      const vendObj = shop.vendorId as unknown as { _id?: unknown };
+      const vid = String(vendObj?._id ?? shop.vendorId ?? '');
+      if (vid) shopByVendorId.set(vid, shop);
+    }
+
+    const partnerByUserId = new Map<string, (typeof deliveryPartners)[number]>();
+    for (const partner of deliveryPartners) {
+      const partUser = partner.userId as unknown as { _id?: unknown };
+      const uid = String(partUser?._id ?? partner.userId ?? '');
+      if (uid) partnerByUserId.set(uid, partner);
+    }
+
+    const buildingById = new Map(buildings.map((b) => [String(b._id), b]));
+    const buildingAdminByUserId = new Map(
+      buildingAdmins.map((ba) => [String(ba.userId), ba])
+    );
+
+    const mappedUsers = allUsers
+      .filter((account) => account.primaryRole !== 'SUPER_ADMIN')
+      .map((account) => {
+      const uid = String(account._id);
+      const profile = profileByUserId.get(uid);
+      const fullName = profile?.fullName ?? 'Apna Bazaar User';
+      const joinedMonth = (account.createdAt ?? new Date()).toLocaleDateString('en-IN', {
+        month: 'short',
+        year: 'numeric',
+      });
+      const isNewToday =
+        (account.createdAt?.toDateString() ?? '') === todayDateString;
+
+      const customer = customerByUserId.get(uid);
+      const vendor = vendorByUserId.get(uid);
+      const shop = vendor ? shopByVendorId.get(String(vendor._id)) : undefined;
+      const partner = partnerByUserId.get(uid);
+      const buildingAdmin = buildingAdminByUserId.get(uid);
+      const building = buildingAdmin
+        ? buildingById.get(String(buildingAdmin.buildingId))
+        : undefined;
+
+      let zone = 'Bengaluru';
+      let summaryText = `${ROLE_DISPLAY_LABEL[account.primaryRole]} account`;
+
+      if (account.primaryRole === 'CUSTOMER' && customer) {
+        zone = customer.zone;
+        summaryText = `${customer.ordersCount} orders • ₹${customer.totalSpent.toLocaleString('en-IN')} spent`;
+      } else if (account.primaryRole === 'VENDOR') {
+        zone = shop?.name ? `${shop.name} • ${shop.area}` : 'Vendor Shop';
+        const approval = shop?.approvalStatus ?? vendor?.approvalStatus ?? 'PENDING';
+        summaryText = `Shop: ${approval} • ₹${Math.round(vendor?.totalRevenue ?? 0).toLocaleString('en-IN')} revenue`;
+      } else if (account.primaryRole === 'DELIVERY_PARTNER') {
+        zone = partner?.zone ?? 'Delivery Zone';
+        const kyc = partner?.verificationStatus ?? 'PENDING';
+        summaryText = `KYC: ${kyc} • ${partner?.completedTrips ?? 0} trips`;
+      } else if (account.primaryRole === 'BUILDING_ADMIN') {
+        zone = building?.societyFullName ?? building?.name ?? 'Residential Society';
+        const designation = buildingAdmin?.designation ?? 'Society Admin';
+        summaryText = `${designation} • ${building?.approvalStatus ?? 'PENDING'}`;
+      } else if (account.primaryRole === 'SUPER_ADMIN') {
+        zone = 'Apna बाजार HQ';
+        summaryText = 'Platform Administrator';
+      }
+
+      const isBlocked =
+        account.accountStatus === 'BLOCKED' || account.accountStatus === 'SUSPENDED';
+
+      const fallbackNameTokens = fullName.split(/\s+/).filter(Boolean);
+      const firstName = profile?.firstName ?? fallbackNameTokens[0] ?? 'Apna';
+      const lastName =
+        profile?.lastName ??
+        (fallbackNameTokens.length > 1 ? fallbackNameTokens.slice(1).join(' ') : '');
+
+      return {
+        id: uid,
+        userId: uid,
+        role: ROLE_ENUM_TO_CLIENT_SLUG[account.primaryRole],
+        roleLabel: ROLE_DISPLAY_LABEL[account.primaryRole],
+        initials: profile?.initials ?? extractInitials(fullName),
+        firstName,
+        lastName,
+        fullName,
+        phone: account.phone,
+        maskedPhone: `${maskPhoneNumber(account.phone)} • Joined ${joinedMonth}`,
+        email: account.email ?? '',
+        joinedMonth,
+        totalSpentText: summaryText,
+        summaryText,
+        zone,
+        ...(account.primaryRole === 'VENDOR' && shop
+          ? { shopName: shop.name, shopArea: shop.area }
+          : {}),
+        ...(account.primaryRole === 'DELIVERY_PARTNER' && partner
+          ? {
+              partnerCode: partner.partnerCode,
+              vehicleType: partner.vehicleType,
+              vehicleNumber: partner.vehicleNumber ?? '',
+            }
+          : {}),
+        ...(account.primaryRole === 'BUILDING_ADMIN'
+          ? {
+              designation: buildingAdmin?.designation ?? 'Society Secretary',
+              buildingName: building?.societyFullName ?? building?.name ?? '',
+            }
+          : {}),
+        status: (isBlocked ? 'blocked' : 'active') as 'active' | 'blocked',
+        isNewToday,
+      };
+    });
+
     return {
       customers: mappedCustomers,
+      users: mappedUsers,
       vendorApplications: mappedVendorApplications,
       orders: mappedOrders,
       gmvBars: [
@@ -281,6 +424,7 @@ export const adminService = {
       platformStats: {
         totalRevenue: totalGmv,
         totalOrders: orders.length,
+        totalUsersCount: mappedUsers.length,
         customersCount: customers.length,
         vendorsCount: shops.length,
         pendingVendorsCount: shops.filter((s) => s.approvalStatus === 'PENDING').length,
@@ -391,6 +535,249 @@ export const adminService = {
     });
 
     return customer.toObject();
+  },
+
+  async updateUserAccountStatus(params: {
+    userId: string;
+    status: 'active' | 'blocked';
+    adminUserId: string;
+  }) {
+    const targetStatus = params.status === 'blocked' ? 'BLOCKED' : 'ACTIVE';
+    const user = await UserModel.findOne({
+      _id: params.userId,
+      deletedAt: { $exists: false },
+    });
+    if (!user) throw new NotFoundError('User not found');
+
+    if (user.primaryRole === 'SUPER_ADMIN') {
+      throw new ForbiddenError('Super Admin accounts cannot be suspended from user management');
+    }
+
+    user.accountStatus = targetStatus;
+    await user.save();
+
+    await CustomerModel.findOneAndUpdate(
+      { userId: user._id },
+      { $set: { status: targetStatus } }
+    );
+
+    const vendor = await VendorModel.findOne({ userId: user._id }).lean();
+    if (vendor) {
+      await ShopModel.updateMany(
+        { vendorId: vendor._id },
+        {
+          $set: {
+            isSuspended: params.status === 'blocked',
+            ...(params.status === 'blocked' ? { isOpen: false } : {}),
+          },
+        }
+      );
+    }
+
+    if (params.status === 'blocked') {
+      await DeliveryPartnerModel.updateMany(
+        { userId: user._id },
+        { $set: { isOnline: false, isAvailable: false } }
+      );
+    }
+
+    await recordAuditEvent({
+      actorUserId: params.adminUserId,
+      actorRole: 'SUPER_ADMIN',
+      action: `USER_${targetStatus}`,
+      resourceType: 'User',
+      resourceId: String(user._id),
+      details: { role: user.primaryRole },
+    });
+
+    return {
+      id: String(user._id),
+      role: ROLE_ENUM_TO_CLIENT_SLUG[user.primaryRole],
+      status: params.status,
+    };
+  },
+
+  async updateUserDetails(params: {
+    userId: string;
+    adminUserId: string;
+    firstName?: string;
+    lastName?: string;
+    fullName?: string;
+    phone?: string;
+    email?: string;
+    zone?: string;
+    shopName?: string;
+    designation?: string;
+    vehicleType?: string;
+    vehicleNumber?: string;
+  }) {
+    const user = await UserModel.findOne({
+      _id: params.userId,
+      deletedAt: { $exists: false },
+    });
+    if (!user) throw new NotFoundError('User not found');
+
+    if (params.phone !== undefined) {
+      const normalizedPhone = normalizeIndianPhone(params.phone);
+      if (normalizedPhone !== user.phone) {
+        const phoneTaken = await UserModel.findOne({
+          _id: { $ne: user._id },
+          phone: normalizedPhone,
+          deletedAt: { $exists: false },
+        }).lean();
+        if (phoneTaken) {
+          throw new ConflictError('Another user already uses this phone number');
+        }
+        user.phone = normalizedPhone;
+      }
+    }
+
+    if (params.email !== undefined) {
+      const trimmedEmail = params.email.trim().toLowerCase();
+      if (trimmedEmail) {
+        if (trimmedEmail !== (user.email ?? '').toLowerCase()) {
+          const emailTaken = await UserModel.findOne({
+            _id: { $ne: user._id },
+            email: trimmedEmail,
+            deletedAt: { $exists: false },
+          }).lean();
+          if (emailTaken) {
+            throw new ConflictError('Another user already uses this email address');
+          }
+        }
+        user.email = trimmedEmail;
+      }
+    }
+
+    await user.save();
+
+    const existingProfile = await UserProfileModel.findOne({ userId: user._id });
+    const nextFirst = params.firstName?.trim() ?? existingProfile?.firstName ?? '';
+    const nextLast = params.lastName?.trim() ?? existingProfile?.lastName ?? '';
+    const resolvedFullName =
+      params.fullName?.trim() ||
+      [nextFirst, nextLast].filter(Boolean).join(' ').trim() ||
+      existingProfile?.fullName ||
+      'Apna Bazaar User';
+    if (resolvedFullName.length < 2) {
+      throw new BadRequestError('Full name must be at least 2 characters');
+    }
+
+    const tokens = resolvedFullName.split(/\s+/).filter(Boolean);
+    await UserProfileModel.findOneAndUpdate(
+      { userId: user._id },
+      {
+        $set: {
+          firstName: nextFirst || tokens[0],
+          lastName: nextLast || (tokens.length > 1 ? tokens.slice(1).join(' ') : ''),
+          fullName: resolvedFullName,
+          initials: extractInitials(resolvedFullName),
+        },
+      },
+      { upsert: true, new: true }
+    );
+
+    if (user.primaryRole === 'CUSTOMER' && params.zone?.trim()) {
+      await CustomerModel.findOneAndUpdate(
+        { userId: user._id },
+        { $set: { zone: params.zone.trim() } }
+      );
+    } else if (user.primaryRole === 'VENDOR') {
+      const vendor = await VendorModel.findOneAndUpdate(
+        { userId: user._id },
+        { $set: { ownerName: resolvedFullName } },
+        { new: true }
+      ).lean();
+      if (vendor && (params.shopName?.trim() || params.zone?.trim())) {
+        await ShopModel.findOneAndUpdate(
+          { vendorId: vendor._id },
+          {
+            $set: {
+              ...(params.shopName?.trim() ? { name: params.shopName.trim() } : {}),
+              ...(params.zone?.trim() ? { area: params.zone.trim() } : {}),
+            },
+          }
+        );
+      }
+    } else if (user.primaryRole === 'DELIVERY_PARTNER') {
+      const updates: Record<string, string> = {};
+      if (params.zone?.trim()) updates.zone = params.zone.trim();
+      if (params.vehicleType?.trim()) updates.vehicleType = params.vehicleType.trim();
+      if (params.vehicleNumber !== undefined) updates.vehicleNumber = params.vehicleNumber.trim();
+      if (Object.keys(updates).length > 0) {
+        await DeliveryPartnerModel.findOneAndUpdate(
+          { userId: user._id },
+          { $set: updates }
+        );
+      }
+    } else if (user.primaryRole === 'BUILDING_ADMIN' && params.designation?.trim()) {
+      await BuildingAdminModel.findOneAndUpdate(
+        { userId: user._id },
+        { $set: { designation: params.designation.trim() } }
+      );
+    }
+
+    await recordAuditEvent({
+      actorUserId: params.adminUserId,
+      actorRole: 'SUPER_ADMIN',
+      action: 'USER_DETAILS_UPDATED_BY_ADMIN',
+      resourceType: 'User',
+      resourceId: String(user._id),
+      details: { targetRole: user.primaryRole },
+    });
+
+    return {
+      id: String(user._id),
+      role: ROLE_ENUM_TO_CLIENT_SLUG[user.primaryRole],
+      fullName: resolvedFullName,
+      phone: user.phone,
+      email: user.email ?? '',
+    };
+  },
+
+  async resetUserPassword(params: {
+    userId: string;
+    newPassword: string;
+    adminUserId: string;
+  }) {
+    if (params.newPassword.length < 6) {
+      throw new BadRequestError('Password must be at least 6 characters');
+    }
+
+    const user = await UserModel.findOne({
+      _id: params.userId,
+      deletedAt: { $exists: false },
+    });
+    if (!user) throw new NotFoundError('User not found');
+
+    user.passwordHash = await bcrypt.hash(params.newPassword, 10);
+    await user.save();
+
+    if (user.supabaseAuthId) {
+      await updateSupabaseUserPassword(user.supabaseAuthId, params.newPassword);
+    }
+
+    await recordAuditEvent({
+      actorUserId: params.adminUserId,
+      actorRole: 'SUPER_ADMIN',
+      action: 'USER_PASSWORD_RESET_BY_ADMIN',
+      resourceType: 'User',
+      resourceId: String(user._id),
+      details: { targetRole: user.primaryRole },
+    });
+
+    await notificationsService.createAndQueue({
+      userId: String(user._id),
+      title: 'Account Password Updated',
+      body: 'Your Apna बाजार account password was updated by platform administration.',
+      category: 'ACCOUNT_SECURITY',
+    });
+
+    return {
+      id: String(user._id),
+      role: ROLE_ENUM_TO_CLIENT_SLUG[user.primaryRole],
+      passwordUpdated: true,
+    };
   },
 
   async verifyDeliveryPartner(params: {

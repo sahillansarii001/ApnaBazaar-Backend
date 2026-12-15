@@ -77,7 +77,7 @@ async function startServer(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
 
-    logger.info({ signal }, 'Shutting down server cleanly');
+    logger.info(`Shutting Down Server Cleanly (${signal})`);
     closeSocketGateway();
     await closeQueues();
     await disconnectDatabase();
@@ -115,19 +115,20 @@ async function startServer(): Promise<void> {
   }
 
   httpServer.on('error', (error) => {
-    logger.error({ reason: error.message }, 'HTTP server runtime error');
+    logger.error({ reason: error.message }, 'HTTP Server Runtime Error');
   });
 
+  const lanUrls = collectLanUrls(env.PORT);
+  const lanInfo = lanUrls.length > 0 ? ` | LAN: ${lanUrls.join(', ')}` : '';
   logger.info(
-    { port: env.PORT, env: env.NODE_ENV, lanUrls: collectLanUrls(env.PORT) },
-    `Apna Bazaar API listening on http://localhost:${env.PORT}`
+    `Apna Bazaar Server Started Successfully on http://localhost:${env.PORT}${lanInfo}`
   );
 }
 
 startServer().catch((error) => {
   logger.error(
     { reason: error instanceof Error ? error.message : String(error) },
-    'Failed to start Apna Bazaar backend server'
+    'Failed to Start Apna Bazaar Server'
   );
   process.exit(1);
 });

@@ -112,7 +112,7 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/server.ts`: Entrypoint connecting MongoDB, seeding in development, starting Socket.IO gateway and queue workers, reporting `EADDRINUSE`/`EACCES` bind errors with resource cleanup, logging localhost/LAN IPv4 endpoints, and closing keep-alive connections on shutdown.
 - `src/config/database.ts`: Mongoose connection manager (`family: 4`, `6s`/`8s` timeouts) detecting replica set support, translating Atlas TLS/whitelist/auth errors cleanly, and falling back to `DATABASE_FALLBACK_URL` in development when primary DB is unreachable.
 - `src/config/env.ts`: Zod-validated runtime configuration schema exporting typed `env` and external service `integrationFlags`.
-- `src/config/logger.ts`: Structured Pino logger instance masking authorization and secret fields.
+- `src/config/logger.ts`: Pino logger with sensitive field redaction and clean human-readable console formatting in development mode.
 - `src/config/swagger.ts`: OpenAPI 3 specification metadata rendered at `/api-docs` and `/api/v1/docs.json`.
 - `src/config/syncIndexes.ts`: CLI utility synchronizing Mongoose indexes across all collections.
 
@@ -152,8 +152,8 @@ Every source, test, and configuration file inside `Server/` (`88` files total) s
 - `src/seeds/seedDatabase.ts`: Idempotent development data seeder populating buildings, shops, categories, SKUs, group deals, orders, packages, signed QR tokens, residents, slots, and 5 test accounts (`ApnaBazaar@2026`).
 
 ### API Feature Modules (`src/modules/`)
-- `src/modules/admin/admin.routes.ts`: Super Admin REST routes for customer status, KYC decisions, buildings, refunds, and analytics overview.
-- `src/modules/admin/admin.service.ts`: Platform aggregation queries, customer lock/unlock logic, and KYC review transactions with audit logs.
+- `src/modules/admin/admin.routes.ts`: Super Admin REST routes for user management (`/users/:userId`, `/users/:userId/status`, `/users/:userId/password`), legacy customer status, KYC decisions, buildings, refunds, and analytics overview.
+- `src/modules/admin/admin.service.ts`: Platform aggregation queries returning role-differentiated non-admin `users` (`Customer`, `Vendor`, `Delivery Partner`, `Building Admin`), profile editing, admin password reset (with audit logging & Supabase sync), account lock/unlock logic, and KYC review transactions with audit logs.
 - `src/modules/analytics/analytics.routes.ts`: Revenue, GMV chart, group-buy adoption ratio, and top shop analytics routes.
 - `src/modules/announcements/announcements.routes.ts`: Society notice creation, update, deletion, and resident broadcast listing routes.
 - `src/modules/auth/auth.routes.ts`: Auth HTTP endpoints (`/register`, `/register/otp/request`, `/register/otp/verify`, `/digilocker/*`, `/login`, `/otp/*`, `/me`, `/logout`).

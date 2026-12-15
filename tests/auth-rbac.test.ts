@@ -1,6 +1,6 @@
 import request from 'supertest';
 import { createApp } from '@/app';
-import { DeliveryPartnerModel } from '@/models';
+import { DeliveryPartnerModel, UserModel } from '@/models';
 
 const app = createApp();
 
@@ -93,6 +93,67 @@ describe('Authentication, RBAC & Account Controls', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ status: 'active' });
     expect(reactivate.status).toBe(200);
+
+    const platformUsers = overview.body.data.users as Array<{
+      id: string;
+      role: string;
+      roleLabel: string;
+    }>;
+    expect(platformUsers.some((u) => u.role === 'customer' && u.roleLabel === 'Customer')).toBe(
+      true
+    );
+    expect(platformUsers.some((u) => u.role === 'vendor' && u.roleLabel === 'Vendor')).toBe(true);
+    expect(
+      platformUsers.some((u) => u.role === 'delivery' && u.roleLabel === 'Delivery Partner')
+    ).toBe(true);
+    expect(
+      platformUsers.some((u) => u.role === 'building-admin' && u.roleLabel === 'Building Admin')
+    ).toBe(true);
+    expect(platformUsers.some((u) => u.role === 'super-admin')).toBe(false);
+
+    const superAdminUser = await UserModel.findOne({ primaryRole: 'SUPER_ADMIN' }).lean();
+    expect(superAdminUser).toBeTruthy();
+
+    const blockSuperAdmin = await request(app)
+      .patch(`/api/v1/admin/users/${String(superAdminUser!._id)}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'blocked' });
+    expect(blockSuperAdmin.status).toBe(403);
+
+    const vendorUser = platformUsers.find((u) => u.role === 'vendor');
+    expect(vendorUser).toBeDefined();
+
+    const editVendorRes = await request(app)
+      .patch(`/api/v1/admin/users/${vendorUser!.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Mahesh',
+        lastName: 'Sharma',
+        shopName: 'Sharma Super Grocery',
+        zone: 'HAL 2nd Stage',
+      });
+    expect(editVendorRes.status).toBe(200);
+    expect(editVendorRes.body.data.fullName).toBe('Mahesh Sharma');
+
+    const resetVendorPassRes = await request(app)
+      .patch(`/api/v1/admin/users/${vendorUser!.id}/password`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ newPassword: 'VendorNewPass@2026' });
+    expect(resetVendorPassRes.status).toBe(200);
+    expect(resetVendorPassRes.body.data.passwordUpdated).toBe(true);
+
+    const oldVendorLogin = await request(app).post('/api/v1/auth/login').send({
+      identifier: editVendorRes.body.data.phone as string,
+      password: 'ApnaBazaar@2026',
+    });
+    expect(oldVendorLogin.status).toBe(401);
+
+    const newVendorLogin = await request(app).post('/api/v1/auth/login').send({
+      identifier: editVendorRes.body.data.phone as string,
+      password: 'VendorNewPass@2026',
+    });
+    expect(newVendorLogin.status).toBe(200);
+    expect(newVendorLogin.body.data.role).toBe('vendor');
 
     const retryLogin = await request(app).post('/api/v1/auth/login').send({
       phone: '9741255508',

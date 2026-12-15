@@ -82,7 +82,20 @@ export function createApp() {
   app.use(express.urlencoded({ extended: true, limit: '6mb' }));
 
   if (env.NODE_ENV !== 'test') {
-    app.use(pinoHttp({ logger }));
+    app.use(
+      pinoHttp({
+        logger,
+        serializers: {
+          req: (req: Request) => ({
+            method: req.method,
+            url: req.originalUrl || req.url,
+          }),
+          res: (res) => ({
+            statusCode: res.statusCode,
+          }),
+        },
+      })
+    );
   }
 
   app.use('/api', apiRateLimiter);

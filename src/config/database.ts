@@ -49,11 +49,11 @@ function attachConnectionListeners(): void {
   connectionListenersAttached = true;
 
   mongoose.connection.on('error', (error) => {
-    logger.error({ reason: describeConnectionFailure(error) }, 'MongoDB runtime connection error');
+    logger.error({ reason: describeConnectionFailure(error) }, 'MongoDB Runtime Error');
   });
 
   mongoose.connection.on('disconnected', () => {
-    logger.warn({ mode: activeDatabaseMode }, 'MongoDB connection closed');
+    logger.warn('MongoDB Disconnected');
   });
 }
 
@@ -78,12 +78,14 @@ async function openMongooseConnection(
       | undefined;
     replicaSetSupported = Boolean(helloResult?.setName);
     logger.info(
-      { replicaSetSupported, dbName: mongoose.connection.name, mode },
-      'Connected to MongoDB via Mongoose'
+      `MongoDB Connected Successfully (Database: ${mongoose.connection.name})`
     );
   } catch (error) {
     replicaSetSupported = false;
-    logger.warn({ err: error, mode }, 'Connected to MongoDB without replica set metadata');
+    logger.warn(
+      { reason: error instanceof Error ? error.message : String(error) },
+      'MongoDB Connected Without Replica Set Metadata'
+    );
   }
 }
 
@@ -116,13 +118,13 @@ export async function connectDatabase(mongoUri = env.DATABASE_URL): Promise<void
       Boolean(env.DATABASE_FALLBACK_URL);
 
     if (!canUseDevFallback) {
-      logger.error({ reason }, 'Primary MongoDB connection failed');
+      logger.error({ reason }, 'Primary MongoDB Connection Failed');
       throw new Error(reason, { cause: primaryError });
     }
 
     logger.warn(
-      { reason, fallbackMode: 'development-local' },
-      'Primary MongoDB unreachable; falling back cleanly to DATABASE_FALLBACK_URL'
+      { reason },
+      'Primary MongoDB Unreachable — Switching to Fallback Database'
     );
 
     await disconnectDatabase();
@@ -132,8 +134,8 @@ export async function connectDatabase(mongoUri = env.DATABASE_URL): Promise<void
     } catch (fallbackError) {
       const fallbackReason = describeConnectionFailure(fallbackError);
       logger.error(
-        { primaryReason: reason, fallbackReason },
-        'Both primary and fallback MongoDB connections failed'
+        { reason: `${reason}; fallback: ${fallbackReason}` },
+        'Both Primary and Fallback MongoDB Connections Failed'
       );
       throw new Error(
         `Primary DB failed (${reason}); Fallback DB failed (${fallbackReason})`,

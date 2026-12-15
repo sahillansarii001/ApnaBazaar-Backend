@@ -1,11 +1,14 @@
 import type { QRPurpose, RoleType } from '@/constants/domainRules';
 import {
+  type DeliveryAssignmentDocument,
   DeliveryAssignmentModel,
+  type DeliveryPackageDocument,
   DeliveryPackageModel,
   DeliveryStatusHistoryModel,
   OrderModel,
   OrderStatusHistoryModel,
   QRScanHistoryModel,
+  type QRTokenDocument,
   QRTokenModel,
   ShopModel,
   ShopOrderModel,
@@ -123,13 +126,22 @@ export const qrService = {
       });
     };
 
-    let pkg: any;
-    let assignment: any;
+    let pkg: DeliveryPackageDocument | null = null;
+    let assignment: DeliveryAssignmentDocument | null = null;
+    let tokenRecord: QRTokenDocument | null = null;
     let tokenRecordId: string | undefined;
 
-    if (verifySignedQrStructure(trimmed)) {
+    if (trimmed.startsWith('ABQR1.')) {
+      if (!verifySignedQrStructure(trimmed)) {
+        await recordAttempt({
+          result: 'INVALID_TOKEN',
+          note: 'Malformed or forged QR signature',
+        });
+        throw new BadRequestError('Invalid QR token signature', 'QR_INVALID');
+      }
+
       const tokenHash = hashQrToken(trimmed);
-      const tokenRecord = await QRTokenModel.findOne({ tokenHash });
+      tokenRecord = await QRTokenModel.findOne({ tokenHash });
 
       if (!tokenRecord || tokenRecord.purpose !== params.purpose) {
         await recordAttempt({
@@ -171,9 +183,6 @@ export const qrService = {
         throw new NotFoundError('Delivery assignment not found');
       }
 
-      tokenRecord.usedAt = new Date();
-      tokenRecord.scanCount += 1;
-      await tokenRecord.save();
       tokenRecordId = String(tokenRecord._id);
     } else {
       // Direct Package Code or Order Number Lookup (e.g., PKG-8602-01, #AB-8602, AB-8602, 8602)
@@ -192,19 +201,6 @@ export const qrService = {
         if (orderAssignment) {
           pkg = await DeliveryPackageModel.findOne({
             assignmentId: orderAssignment._id,
-          });
-        }
-      }
-
-      if (!pkg && params.deliveryPartnerId) {
-        const activeAssignment = await DeliveryAssignmentModel.findOne({
-          partnerId: params.deliveryPartnerId,
-          status: { $in: ['ACCEPTED', 'PICKED_UP', 'OUT_FOR_DELIVERY'] },
-        }).lean();
-
-        if (activeAssignment) {
-          pkg = await DeliveryPackageModel.findOne({
-            assignmentId: activeAssignment._id,
           });
         }
       }
@@ -282,6 +278,12 @@ export const qrService = {
       throw new BadRequestError(
         'Package must complete shop pickup verification before customer handover'
       );
+    }
+
+    if (tokenRecord) {
+      tokenRecord.usedAt = new Date();
+      tokenRecord.scanCount += 1;
+      await tokenRecord.save();
     }
 
     if (params.purpose === 'PICKUP') {

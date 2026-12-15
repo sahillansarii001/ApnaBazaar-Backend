@@ -23,6 +23,23 @@ const customerStatusSchema = z.object({
   status: z.enum(['active', 'blocked']),
 });
 
+const updateUserDetailsSchema = z.object({
+  firstName: z.string().trim().min(1).max(60).optional(),
+  lastName: z.string().trim().max(60).optional(),
+  fullName: z.string().trim().min(2).max(120).optional(),
+  phone: z.string().trim().min(10).max(16).optional(),
+  email: z.string().trim().email().optional().or(z.literal('')),
+  zone: z.string().trim().min(2).max(120).optional(),
+  shopName: z.string().trim().min(2).max(160).optional(),
+  designation: z.string().trim().min(2).max(80).optional(),
+  vehicleType: z.string().trim().min(2).max(60).optional(),
+  vehicleNumber: z.string().trim().max(40).optional(),
+});
+
+const resetUserPasswordSchema = z.object({
+  newPassword: z.string().min(6).max(128),
+});
+
 const deliveryDecisionSchema = z.object({
   decision: z.enum(['APPROVED', 'REJECTED', 'DOCS_REQUESTED']),
 });
@@ -114,6 +131,51 @@ adminRouter.patch(
       adminUserId: principal.userId,
     });
     sendSuccess(res, updated, `Customer account ${body.status}`);
+  })
+);
+
+adminRouter.patch(
+  '/users/:userId/status',
+  validateBody(customerStatusSchema),
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const body = req.body as z.infer<typeof customerStatusSchema>;
+    const updated = await adminService.updateUserAccountStatus({
+      userId: String(req.params.userId),
+      status: body.status,
+      adminUserId: principal.userId,
+    });
+    sendSuccess(res, updated, `User account ${body.status}`);
+  })
+);
+
+adminRouter.patch(
+  '/users/:userId',
+  validateBody(updateUserDetailsSchema),
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const body = req.body as z.infer<typeof updateUserDetailsSchema>;
+    const updated = await adminService.updateUserDetails({
+      userId: String(req.params.userId),
+      adminUserId: principal.userId,
+      ...body,
+    });
+    sendSuccess(res, updated, 'User profile updated by Super Admin');
+  })
+);
+
+adminRouter.patch(
+  '/users/:userId/password',
+  validateBody(resetUserPasswordSchema),
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const body = req.body as z.infer<typeof resetUserPasswordSchema>;
+    const updated = await adminService.resetUserPassword({
+      userId: String(req.params.userId),
+      newPassword: body.newPassword,
+      adminUserId: principal.userId,
+    });
+    sendSuccess(res, updated, 'User password updated by Super Admin');
   })
 );
 

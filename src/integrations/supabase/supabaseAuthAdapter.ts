@@ -138,3 +138,17 @@ export async function syncUserWithSupabaseAuth(params: {
 
   return data.user.id;
 }
+
+export async function updateSupabaseUserPassword(
+  supabaseAuthId: string,
+  newPassword: string
+): Promise<void> {
+  const adminClient = getSupabaseAdmin();
+  if (!adminClient || !supabaseAuthId) {
+    return;
+  }
+
+  await adminClient.auth.admin.updateUserById(supabaseAuthId, {
+    password: newPassword,
+  });
+}
