@@ -116,6 +116,26 @@ export const deliveryService = {
       };
     });
 
+    const completedAssignments = mappedAssignments.filter((a) => a.status === 'completed');
+    const computedTodayDeliveries = completedAssignments.length;
+    const computedTodayEarnings = completedAssignments.reduce((sum, a) => sum + (a.payoutAmount || 0), 0);
+    const computedCompletedTrips = completedAssignments.length;
+    const computedAvailableBalance = partner.availableBalance > 0 ? partner.availableBalance : computedTodayEarnings;
+
+    const mappedPayouts = payouts.length > 0
+      ? payouts.map((entry) => ({
+          id: String(entry._id),
+          title: entry.title,
+          subtitle: entry.subtitle,
+          amount: entry.amount,
+        }))
+      : completedAssignments.map((a) => ({
+          id: String(a.id),
+          title: `Order ${a.orderNumber} • Delivered`,
+          subtitle: `${a.totalDistanceKm} km • Verified handover`,
+          amount: a.payoutAmount,
+        }));
+
     return {
       partner: {
         id: String(partner._id),
@@ -124,10 +144,10 @@ export const deliveryService = {
         isOnline: partner.isOnline,
         verificationStatus: partner.verificationStatus,
         rating: partner.rating,
-        todayDeliveries: partner.todayDeliveries,
-        todayEarnings: partner.todayEarnings,
-        completedOrders: partner.completedTrips,
-        availableBalance: partner.availableBalance,
+        todayDeliveries: computedTodayDeliveries,
+        todayEarnings: computedTodayEarnings,
+        completedOrders: computedCompletedTrips,
+        availableBalance: computedAvailableBalance,
       },
       assignments: mappedAssignments,
       weeklyTrend: [
@@ -139,12 +159,7 @@ export const deliveryService = {
         { day: 'S', heightPercent: 92, color: '#FF9F43' },
         { day: 'S', heightPercent: 60, color: '#176B45' },
       ],
-      payouts: payouts.map((entry) => ({
-        id: String(entry._id),
-        title: entry.title,
-        subtitle: entry.subtitle,
-        amount: entry.amount,
-      })),
+      payouts: mappedPayouts,
     };
   },
 
