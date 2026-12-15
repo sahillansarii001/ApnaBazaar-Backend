@@ -318,6 +318,11 @@ export const deliveryService = {
     partnerId: string;
     actorUserId: string;
   }) {
+    const partner = await DeliveryPartnerModel.findById(params.partnerId).lean();
+    if (!partner || !partner.isOnline) {
+      throw new BadRequestError('You are currently offline. Switch duty status to Online to perform delivery actions');
+    }
+
     const assignment = await DeliveryAssignmentModel.findOne({
       _id: params.assignmentId,
       partnerId: params.partnerId,
@@ -374,6 +379,11 @@ export const deliveryService = {
     latitude?: number;
     longitude?: number;
   }) {
+    const partnerCheck = await DeliveryPartnerModel.findById(params.partnerId).lean();
+    if (!partnerCheck || !partnerCheck.isOnline) {
+      throw new BadRequestError('You are currently offline. Switch duty status to Online to perform delivery actions');
+    }
+
     const assignment = await DeliveryAssignmentModel.findOne({
       _id: params.assignmentId,
       partnerId: params.partnerId,
