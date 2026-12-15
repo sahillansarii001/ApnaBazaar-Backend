@@ -152,9 +152,27 @@ export const deliveryService = {
       );
     }
 
+    if (!isOnline) {
+      const activeAssignmentExists = await DeliveryAssignmentModel.exists({
+        partnerId: partner._id,
+        status: { $in: ['ACCEPTED', 'PICKED_UP', 'OUT_FOR_DELIVERY'] },
+      });
+      if (activeAssignmentExists) {
+        throw new BadRequestError(
+          'You cannot go offline while you have an active delivery. Please complete your current order first.'
+        );
+      }
+    }
+
     partner.isOnline = isOnline;
     partner.isAvailable = isOnline;
     await partner.save();
+
+    emitSocketEvent(`delivery:${String(partner._id)}`, 'delivery:duty_updated', {
+      partnerId: String(partner._id),
+      isOnline: partner.isOnline,
+    });
+
     return partner.toObject();
   },
 
