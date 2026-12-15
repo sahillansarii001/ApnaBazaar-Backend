@@ -176,11 +176,25 @@ export const qrService = {
       await tokenRecord.save();
       tokenRecordId = String(tokenRecord._id);
     } else {
-      // Direct Package Code Verification (e.g., PKG-8602-01)
-      const cleanCode = trimmed.replace(/[^A-Za-z0-9-]/g, '');
+      // Direct Package Code or Order Number Lookup (e.g., PKG-8602-01, #AB-8602, AB-8602, 8602)
+      const cleanCode = trimmed.replace(/^#/, '').trim();
+      const escapedCode = cleanCode.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+
       pkg = await DeliveryPackageModel.findOne({
-        packageCode: { $regex: new RegExp(`^${cleanCode}$`, 'i') },
+        packageCode: { $regex: new RegExp(`^${escapedCode}$`, 'i') },
       });
+
+      if (!pkg) {
+        const orderAssignment = await DeliveryAssignmentModel.findOne({
+          orderNumber: { $regex: new RegExp(`^#?${escapedCode}$`, 'i') },
+        }).lean();
+
+        if (orderAssignment) {
+          pkg = await DeliveryPackageModel.findOne({
+            assignmentId: orderAssignment._id,
+          });
+        }
+      }
 
       if (!pkg && params.deliveryPartnerId) {
         const activeAssignment = await DeliveryAssignmentModel.findOne({
@@ -191,7 +205,6 @@ export const qrService = {
         if (activeAssignment) {
           pkg = await DeliveryPackageModel.findOne({
             assignmentId: activeAssignment._id,
-            packageCode: { $regex: new RegExp(cleanCode, 'i') },
           });
         }
       }
@@ -201,7 +214,7 @@ export const qrService = {
           result: 'INVALID_TOKEN',
           note: 'Malformed signature or unrecognized package code',
         });
-        throw new BadRequestError(`Unrecognized package code '${trimmed}'. Verify the package label and retry.`, 'QR_INVALID');
+        throw new BadRequestError(`Unrecognized package code or order number '${trimmed}'. Verify the package label and retry.`, 'QR_INVALID');
       }
 
       assignment = await DeliveryAssignmentModel.findById(pkg.assignmentId);
