@@ -79,11 +79,16 @@ export const deliveryService = {
             ? 'new'
             : 'active';
 
+      const tagLabel =
+        assignment.status === 'DELIVERED'
+          ? 'Delivered'
+          : assignment.tagLabel;
+
       return {
         id: String(assignment._id),
         orderId: String(assignment.orderId),
         orderNumber: assignment.orderNumber,
-        tagLabel: assignment.tagLabel,
+        tagLabel,
         packageSummary: assignment.packageSummary,
         estMinutes: assignment.estMinutes,
         payoutAmount: assignment.payoutAmount,
