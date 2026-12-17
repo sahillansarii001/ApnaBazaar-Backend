@@ -20,7 +20,7 @@ import { notificationsService } from '@/modules/notifications/notifications.serv
 import { ordersService } from '@/modules/orders/orders.service';
 import { recordAuditEvent } from '@/services/auditService';
 import { emitSocketEvent } from '@/sockets/socketGateway';
-import { ForbiddenError, NotFoundError } from '@/utils/errors';
+import { BadRequestError, ForbiddenError, NotFoundError } from '@/utils/errors';
 
 const ORDER_TO_VENDOR_STATUS: Record<string, 'new' | 'preparing' | 'ready' | 'done'> = {
   PENDING_PAYMENT: 'new',
@@ -245,21 +245,14 @@ export const vendorsService = {
         approvalStatus: shop.approvalStatus,
       },
       isShopOpen: shop.isOpen,
-      todaySales: todayOrdersRevenue || 18420,
+      todaySales: todayOrdersRevenue,
       availableBalance: vendor.availableBalance,
       pendingSettlement: vendor.pendingSettlement,
       totalRevenue: vendor.totalRevenue,
       orders: mappedOrders,
       products: mappedProducts,
       deals: mappedDeals,
-      hourlySales: [
-        { label: '8AM', value: 32, color: '#176B45' },
-        { label: '10AM', value: 48, color: '#176B45' },
-        { label: '12PM', value: 66, color: '#2E9D63' },
-        { label: '2PM', value: 42, color: '#176B45' },
-        { label: '4PM', value: 58, color: '#FF9F43' },
-        { label: '6PM', value: 74, color: '#176B45' },
-      ],
+      hourlySales: [],
       transactions: settlements.map((settlement) => ({
         id: String(settlement._id),
         title: settlement.title,
@@ -372,11 +365,32 @@ export const vendorsService = {
   async toggleShopOpen(vendorId: string, isOpen?: boolean) {
     const { shop } = await this.getOwnedShop(vendorId);
     const nextOpenState = isOpen !== undefined ? isOpen : !shop.isOpen;
-    return ShopModel.findByIdAndUpdate(
+
+    if (nextOpenState === false) {
+      const activeProcessingOrders = await ShopOrderModel.exists({
+        shopId: shop._id,
+        status: { $in: ['CONFIRMED', 'ACCEPTED', 'PREPARING', 'PACKED', 'READY_FOR_PICKUP'] },
+      });
+
+      if (activeProcessingOrders) {
+        throw new BadRequestError(
+          'You cannot close your shop while you have active processing orders. Complete handover or cancel current orders first.'
+        );
+      }
+    }
+
+    const updatedShop = await ShopModel.findByIdAndUpdate(
       shop._id,
       { $set: { isOpen: nextOpenState } },
       { new: true }
     ).lean();
+
+    emitSocketEvent(`shop:${String(shop._id)}`, 'shop:status_updated', {
+      shopId: String(shop._id),
+      isOpen: nextOpenState,
+    });
+
+    return updatedShop;
   },
 
   async requestBalanceWithdrawal(vendorId: string) {
