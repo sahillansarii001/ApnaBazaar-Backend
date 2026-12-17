@@ -1,3 +1,4 @@
+import { type Types } from 'mongoose';
 import {
   CategoryModel,
   GroupCampaignModel,
@@ -10,7 +11,7 @@ import {
   ShopModel,
 } from '@/models';
 import { notificationsService } from '@/modules/notifications/notifications.service';
-import { BadRequestError, ForbiddenError, NotFoundError } from '@/utils/errors';
+import { ForbiddenError, NotFoundError } from '@/utils/errors';
 
 export const productsService = {
   async listProducts(params: {
@@ -198,22 +199,42 @@ export const productsService = {
       );
     }
 
-    const categoryDoc = await CategoryModel.findOne({
+    const categoryQuery = params.category.toLowerCase().trim();
+    let resolvedCategoryId: Types.ObjectId;
+    let resolvedCategoryName = params.category;
+
+    const existingDoc = await CategoryModel.findOne({
       $or: [
-        { slug: params.category.toLowerCase() },
-        { name: { $regex: params.category, $options: 'i' } },
+        { slug: categoryQuery },
+        { name: { $regex: categoryQuery, $options: 'i' } },
       ],
     }).lean();
-    const resolvedCategory =
-      categoryDoc ?? (await CategoryModel.findOne({ slug: 'rice' }).lean());
-    if (!resolvedCategory) {
-      throw new BadRequestError('Valid product category is required');
+
+    if (existingDoc) {
+      resolvedCategoryId = existingDoc._id;
+      resolvedCategoryName = existingDoc.name;
+    } else {
+      const anyCat = await CategoryModel.findOne().lean();
+      if (anyCat) {
+        resolvedCategoryId = anyCat._id;
+        resolvedCategoryName = anyCat.name;
+      } else {
+        const slug = categoryQuery.replace(/[^a-z0-9]+/g, '-') || 'rice';
+        const created = await CategoryModel.create({
+          slug,
+          name: params.category || 'Rice & Grains',
+          iconName: 'category',
+          displayOrder: 1,
+        });
+        resolvedCategoryId = created._id;
+        resolvedCategoryName = created.name;
+      }
     }
 
     const product = await ProductModel.create({
       sku: `vp-${Date.now()}-${Math.floor(Math.random() * 999)}`,
       shopId: shop._id,
-      categoryId: resolvedCategory._id,
+      categoryId: resolvedCategoryId,
       name: params.name,
       brand: params.brand ?? shop.name,
       description: params.description ?? `${params.name} (${params.packSize}) from ${shop.name}`,
@@ -246,7 +267,7 @@ export const productsService = {
     return {
       id: String(product._id),
       name: product.name,
-      category: resolvedCategory.name,
+      category: resolvedCategoryName,
       packSize: product.packSizeLabel,
       stockCount: inventory.stockCount,
       stockUnit: inventory.stockUnit,
