@@ -32,6 +32,7 @@ import {
 import { notificationsService } from '@/modules/notifications/notifications.service';
 import { recordAuditEvent } from '@/services/auditService';
 import { updateAccountProfileDetails } from '@/services/userProfileService';
+import { emitSocketEvent } from '@/sockets/socketGateway';
 import {
   BadRequestError,
   ForbiddenError,
@@ -696,6 +697,11 @@ export const adminService = {
             : `${shop.name} verification status updated to ${targetStatus}.`,
         category: 'VENDOR_KYC',
       });
+      emitSocketEvent(`user:${String(vendor.userId)}`, 'vendor:approved', {
+        vendorId: String(vendor._id),
+        shopId: String(shop._id),
+        approvalStatus: targetStatus,
+      });
     }
 
     await recordAuditEvent({
@@ -956,6 +962,11 @@ export const adminService = {
           ? 'Your documents are verified. You can now go online and accept deliveries.'
           : `Your verification status changed to ${params.decision}.`,
       category: 'DELIVERY_KYC',
+    });
+
+    emitSocketEvent(`user:${String(partner.userId)}`, 'delivery:approved', {
+      partnerId: String(partner._id),
+      verificationStatus: params.decision,
     });
 
     await recordAuditEvent({
