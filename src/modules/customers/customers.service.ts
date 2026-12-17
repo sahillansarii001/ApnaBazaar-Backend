@@ -1,4 +1,8 @@
 import {
+  type CustomerFacingOrderStatus,
+  mapOrderStatusToCustomerLabel,
+} from '@/constants/domainRules';
+import {
   calculateHaversineKm,
   geocodeAddress,
   lookupIndianPinCode,
@@ -9,6 +13,7 @@ import {
   BuildingModel,
   CategoryModel,
   CustomerModel,
+  DeliveryPackageModel,
   GroupCampaignModel,
   GroupDiscountTierModel,
   GroupParticipantModel,
@@ -254,10 +259,19 @@ export const customersService = {
       itemsSummary: string;
       totalAmount: number;
       savingsAmount: number;
-      status: 'Confirmed' | 'Preparing' | 'Out for Delivery' | 'Delivered';
+      status: CustomerFacingOrderStatus;
+      rawStatus: string;
+      paymentMethod: string;
+      paymentStatus: string;
       placedAtText: string;
       paymentLabel: string;
       isGroupOrder: boolean;
+      packages: Array<{
+        id: string;
+        packageCode: string;
+        pickupVerified: boolean;
+        handoverVerified: boolean;
+      }>;
     }> = [];
 
     if (currentUserId) {
@@ -268,9 +282,14 @@ export const customersService = {
           .limit(25)
           .lean();
 
-        const shopOrders = await ShopOrderModel.find({
-          orderId: { $in: orders.map((order) => order._id) },
-        }).lean();
+        const [shopOrders, customerPackages] = await Promise.all([
+          ShopOrderModel.find({
+            orderId: { $in: orders.map((order) => order._id) },
+          }).lean(),
+          DeliveryPackageModel.find({
+            customerId: customer._id,
+          }).lean(),
+        ]);
 
         const orderItems = await OrderItemModel.find({
           shopOrderId: { $in: shopOrders.map((so) => so._id) },
@@ -286,38 +305,42 @@ export const customersService = {
           const itemsForOrder = orderItems.filter((item) =>
             children.some((so) => String(so._id) === String(item.shopOrderId))
           );
-
-          const statusMap: Record<
-            string,
-            'Confirmed' | 'Preparing' | 'Out for Delivery' | 'Delivered'
-          > = {
-            DELIVERED: 'Delivered',
-            OUT_FOR_DELIVERY: 'Out for Delivery',
-            PICKED_UP: 'Out for Delivery',
-            PREPARING: 'Preparing',
-            ACCEPTED: 'Preparing',
-            READY_FOR_PICKUP: 'Preparing',
-          };
+          const orderPackages = customerPackages.filter((pkg) =>
+            children.some((so) => String(so._id) === String(pkg.shopOrderId))
+          );
 
           return {
             id: String(order._id),
             orderNumber: order.orderNumber,
-            shopSummary: shopNames.join(' + ') || 'Sharma Grocery',
+            shopSummary: shopNames.join(' + ') || 'Local Kirana',
             itemsSummary:
               itemsForOrder.map((item) => `${item.productName} (${item.quantity})`).join(' + ') ||
               'Grocery Order',
             totalAmount: order.payableTotal,
             savingsAmount: order.groupSavingsAmount,
-            status: statusMap[order.overallStatus] ?? 'Confirmed',
+            status: mapOrderStatusToCustomerLabel(order.overallStatus),
+            rawStatus: order.overallStatus,
+            paymentMethod: order.paymentMethod,
+            paymentStatus: order.paymentStatus,
             placedAtText: order.placedAt.toLocaleDateString('en-IN', {
               day: '2-digit',
               month: 'short',
             }),
             paymentLabel:
-              order.paymentStatus === 'CAPTURED'
-                ? `Paid (${order.paymentMethod})`
-                : `${order.paymentMethod}`,
+              order.paymentStatus === 'REFUNDED'
+                ? 'Refunded'
+                : order.paymentStatus === 'CAPTURED'
+                  ? `Paid (${order.paymentMethod})`
+                  : order.paymentMethod === 'COD'
+                    ? 'COD'
+                    : `Payment Pending (${order.paymentMethod})`,
             isGroupOrder: order.isGroupOrder,
+            packages: orderPackages.map((pkg) => ({
+              id: String(pkg._id),
+              packageCode: pkg.packageCode,
+              pickupVerified: pkg.pickupVerified,
+              handoverVerified: pkg.handoverVerified,
+            })),
           };
         });
       }

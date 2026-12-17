@@ -52,16 +52,33 @@ export const deliveryService = {
     ]);
 
     const allAssignments = [...myAssignments, ...openPoolAssignments];
+    const pickupShopIds = Array.from(
+      new Set(allAssignments.map((a) => String(a._id)))
+    );
     const [stops, packages] = await Promise.all([
       DeliveryStopModel.find({
-        assignmentId: { $in: allAssignments.map((a) => a._id) },
+        assignmentId: { $in: pickupShopIds },
       })
         .sort({ stopOrder: 1 })
         .lean(),
       DeliveryPackageModel.find({
-        assignmentId: { $in: allAssignments.map((a) => a._id) },
+        assignmentId: { $in: pickupShopIds },
       }).lean(),
     ]);
+
+    const referencedShops = await ShopModel.find({
+      _id: { $in: stops.map((stop) => stop.shopId) },
+    })
+      .populate({ path: 'vendorId', populate: { path: 'userId', select: 'phone' } })
+      .lean();
+    const shopPhoneById = new Map(
+      referencedShops.map((shop) => {
+        const vendor = shop.vendorId as unknown as
+          | { userId?: { phone?: string } }
+          | undefined;
+        return [String(shop._id), vendor?.userId?.phone ?? ''];
+      })
+    );
 
     const mappedAssignments = allAssignments.map((assignment) => {
       const assignmentStops = stops.filter(
@@ -94,6 +111,7 @@ export const deliveryService = {
         payoutAmount: assignment.payoutAmount,
         totalDistanceKm: assignment.totalDistanceKm,
         pickupShopName: firstPickup?.title ?? 'Local Kirana',
+        pickupShopPhone: firstPickup ? shopPhoneById.get(String(firstPickup.shopId)) ?? '' : '',
         pickupAddressLine: firstPickup?.addressLine ?? 'Indiranagar',
         pickupDistanceText: `${firstPickup?.distanceKm ?? 0.6} km left`,
         dropTitle: assignment.dropTitle,
@@ -392,6 +410,10 @@ export const deliveryService = {
       partnerId: params.partnerId,
     });
     if (!assignment) throw new NotFoundError('Assignment not found');
+
+    if (assignment.status === 'OUT_FOR_DELIVERY') {
+      return assignment.toObject();
+    }
 
     const unpicked = await DeliveryPackageModel.exists({
       assignmentId: assignment._id,

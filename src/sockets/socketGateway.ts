@@ -81,6 +81,7 @@ export function initializeSocketGateway(httpServer: HttpServer): SocketIOServer 
       principal.approvalStatus === 'APPROVED'
     ) {
       await socket.join(`delivery:${principal.deliveryPartnerId}`);
+      await socket.join('delivery:pool');
     }
 
     if (principal.activeRole === 'BUILDING_ADMIN' && principal.buildingId) {

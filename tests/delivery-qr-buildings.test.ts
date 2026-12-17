@@ -1,9 +1,16 @@
+import crypto from 'node:crypto';
 import request from 'supertest';
 import { createApp } from '@/app';
+import { env } from '@/config/env';
 import {
+  BuildingModel,
+  CartItemModel,
+  CartModel,
   DeliveryAssignmentModel,
   DeliveryPackageModel,
   DeliveryPartnerModel,
+  InventoryModel,
+  ProductModel,
   ShopModel,
 } from '@/models';
 
@@ -205,5 +212,260 @@ describe('Delivery Assignment Lock, Cryptographic QR Verification, Buildings & R
         comment: 'Never bought here',
       });
     expect(unverifiedReview.status).toBe(403);
+  });
+
+  it('enforces full 5-portal E2E flow, vendor pickup guard, reject restock, building verify, and coupons CRUD', async () => {
+    const customerToken = await signInAs('9845012345', 'customer');
+    const vendorToken = await signInAs('9845122334', 'vendor');
+    const deliveryToken = await signInAs('9880477610', 'delivery');
+    const buildingAdminToken = await signInAs('9845511102', 'building-admin');
+    const adminToken = await signInAs('8041200100', 'super-admin');
+
+    const sharmaShop = await ShopModel.findOne({ code: 'shop-sharma' }).lean();
+    expect(sharmaShop).toBeTruthy();
+    const riceProduct = await ProductModel.findOne({ shopId: sharmaShop!._id }).lean();
+    expect(riceProduct).toBeTruthy();
+    const initialInventory = await InventoryModel.findOne({
+      productId: riceProduct!._id,
+      shopId: sharmaShop!._id,
+    }).lean();
+    expect(initialInventory).toBeTruthy();
+
+    // Ensure seeded cart items do not get merged into isolated E2E checkout items
+    const customerOrderUserCart = await CartModel.findOne({}).lean();
+    if (customerOrderUserCart) {
+      await CartItemModel.deleteMany({ cartId: customerOrderUserCart._id });
+    }
+
+    // 1. Place unpaid UPI checkout -> stays PENDING_PAYMENT & hidden from vendor dashboard
+    const checkoutRes = await request(app)
+      .post('/api/v1/orders/checkout')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .set('Idempotency-Key', `idem-e2e-${Date.now()}`)
+      .send({
+        buildingName: 'Green Heights',
+        flatLabel: 'Flat 301',
+        paymentMethod: 'UPI',
+        items: [
+          {
+            productId: String(riceProduct!._id),
+            shopId: String(sharmaShop!._id),
+            quantity: 2,
+          },
+        ],
+      });
+    expect(checkoutRes.status).toBe(201);
+    const createdOrderId = String(checkoutRes.body.data.order._id);
+    const shopOrderId = String(checkoutRes.body.data.shopOrders[0]._id);
+    const gatewayOrderId = String(checkoutRes.body.data.gatewayOrder.gatewayOrderId);
+    expect(checkoutRes.body.data.order.overallStatus).toBe('PENDING_PAYMENT');
+
+    const customerOrdersPending = await request(app)
+      .get('/api/v1/orders')
+      .set('Authorization', `Bearer ${customerToken}`);
+    const pendingCustomerRow = (
+      customerOrdersPending.body.data as Array<{ id: string; status: string }>
+    ).find((o) => o.id === createdOrderId);
+    expect(pendingCustomerRow?.status).toBe('Pending Payment');
+
+    const vendorDashBeforePay = await request(app)
+      .get('/api/v1/vendors/dashboard')
+      .set('Authorization', `Bearer ${vendorToken}`);
+    const hiddenUnpaidOrder = (
+      vendorDashBeforePay.body.data.orders as Array<{ id: string }>
+    ).find((o) => o.id === shopOrderId);
+    expect(hiddenUnpaidOrder).toBeUndefined();
+
+    const blockedUnpaidAccept = await request(app)
+      .patch(`/api/v1/vendors/orders/${shopOrderId}/status`)
+      .set('Authorization', `Bearer ${vendorToken}`)
+      .send({ status: 'preparing' });
+    expect(blockedUnpaidAccept.status).toBe(400);
+
+    // 2. Capture Razorpay checkout session -> becomes CONFIRMED & visible to vendor
+    const sessionRes = await request(app)
+      .post('/api/v1/payments/checkout-session')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ orderId: createdOrderId });
+    expect(sessionRes.status).toBe(200);
+    const checkoutToken = sessionRes.body.data.checkoutToken as string;
+    const payId = `pay_e2e_${Date.now()}`;
+    const signature = crypto
+      .createHmac('sha256', env.RAZORPAY_KEY_SECRET || env.JWT_SECRET)
+      .update(`${gatewayOrderId}|${payId}`)
+      .digest('hex');
+
+    const verifyPageRes = await request(app)
+      .post('/api/v1/payments/checkout-page/verify')
+      .send({
+        checkoutToken,
+        razorpayOrderId: gatewayOrderId,
+        razorpayPaymentId: payId,
+        razorpaySignature: signature,
+      });
+    expect(verifyPageRes.status).toBe(200);
+    expect(verifyPageRes.body.data.order.overallStatus).toBe('CONFIRMED');
+
+    const vendorDashAfterPay = await request(app)
+      .get('/api/v1/vendors/dashboard')
+      .set('Authorization', `Bearer ${vendorToken}`);
+    const liveVendorOrder = (
+      vendorDashAfterPay.body.data.orders as Array<{ id: string; status: string }>
+    ).find((o) => o.id === shopOrderId);
+    expect(liveVendorOrder?.status).toBe('new');
+
+    // 3. Vendor marks preparing -> ready; skipping pickup scan ('done') is rejected
+    const prepRes = await request(app)
+      .patch(`/api/v1/vendors/orders/${shopOrderId}/status`)
+      .set('Authorization', `Bearer ${vendorToken}`)
+      .send({ status: 'preparing' });
+    expect(prepRes.status).toBe(200);
+
+    const readyRes = await request(app)
+      .patch(`/api/v1/vendors/orders/${shopOrderId}/status`)
+      .set('Authorization', `Bearer ${vendorToken}`)
+      .send({ status: 'ready' });
+    expect(readyRes.status).toBe(200);
+
+    const prematureDoneRes = await request(app)
+      .patch(`/api/v1/vendors/orders/${shopOrderId}/status`)
+      .set('Authorization', `Bearer ${vendorToken}`)
+      .send({ status: 'done' });
+    expect(prematureDoneRes.status).toBe(400);
+
+    // 4. Vendor issues Pickup QR -> Delivery Partner accepts, verifies Pickup QR, Out for Delivery
+    const pickupQrRes = await request(app)
+      .get(`/api/v1/vendors/orders/${shopOrderId}/pickup-qr`)
+      .set('Authorization', `Bearer ${vendorToken}`);
+    expect(pickupQrRes.status).toBe(200);
+    const pickupQrToken = pickupQrRes.body.data.token as string;
+    const packageId = String(pickupQrRes.body.data.packageId);
+
+    const deliveryWorkspace = await request(app)
+      .get('/api/v1/delivery/workspace')
+      .set('Authorization', `Bearer ${deliveryToken}`);
+    const assignmentRow = (
+      deliveryWorkspace.body.data.assignments as Array<{
+        id: string;
+        orderId: string;
+        status: string;
+      }>
+    ).find((a) => a.orderId === createdOrderId);
+    expect(assignmentRow?.status).toBe('new');
+
+    const acceptRes = await request(app)
+      .post(`/api/v1/delivery/assignments/${assignmentRow!.id}/accept`)
+      .set('Authorization', `Bearer ${deliveryToken}`)
+      .send({});
+    expect(acceptRes.status).toBe(200);
+
+    const verifyPickupRes = await request(app)
+      .post('/api/v1/qr/verify')
+      .set('Authorization', `Bearer ${deliveryToken}`)
+      .send({ token: pickupQrToken, purpose: 'PICKUP' });
+    expect(verifyPickupRes.status).toBe(200);
+
+    const outRes = await request(app)
+      .post(`/api/v1/delivery/assignments/${assignmentRow!.id}/out-for-delivery`)
+      .set('Authorization', `Bearer ${deliveryToken}`)
+      .send({});
+    expect(outRes.status).toBe(200);
+
+    // 5. Customer generates Handover QR -> Delivery Partner completes delivery
+    const handoverQrRes = await request(app)
+      .post(`/api/v1/qr/package/${packageId}/issue`)
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ purpose: 'HANDOVER' });
+    expect(handoverQrRes.status).toBe(200);
+
+    const completeRes = await request(app)
+      .post(`/api/v1/delivery/assignments/${assignmentRow!.id}/complete`)
+      .set('Authorization', `Bearer ${deliveryToken}`)
+      .send({ handoverQrToken: handoverQrRes.body.data.token });
+    expect(completeRes.status).toBe(200);
+    expect(completeRes.body.data.status).toBe('DELIVERED');
+
+    // Building Admin & Super Admin see updated state
+    const buildingDash = await request(app)
+      .get('/api/v1/buildings/me/dashboard')
+      .set('Authorization', `Bearer ${buildingAdminToken}`);
+    expect(buildingDash.status).toBe(200);
+    expect(buildingDash.body.data.approvalStatus).toBe('APPROVED');
+
+    // 6. Rejecting an order restores reserved inventory
+    const rejectCheckoutRes = await request(app)
+      .post('/api/v1/orders/checkout')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .set('Idempotency-Key', `idem-reject-${Date.now()}`)
+      .send({
+        buildingName: 'Green Heights',
+        flatLabel: 'Flat 301',
+        paymentMethod: 'COD',
+        items: [
+          {
+            productId: String(riceProduct!._id),
+            shopId: String(sharmaShop!._id),
+            quantity: 3,
+          },
+        ],
+      });
+    expect(rejectCheckoutRes.status).toBe(201);
+    const rejectShopOrderId = String(rejectCheckoutRes.body.data.shopOrders[0]._id);
+
+    const rejectOrderRes = await request(app)
+      .post(`/api/v1/vendors/orders/${rejectShopOrderId}/reject`)
+      .set('Authorization', `Bearer ${vendorToken}`)
+      .send({ reason: 'Out of stock' });
+    expect(rejectOrderRes.status).toBe(200);
+
+    const inventoryAfterReject = await InventoryModel.findOne({
+      productId: riceProduct!._id,
+      shopId: sharmaShop!._id,
+    }).lean();
+    expect(inventoryAfterReject!.stockCount).toBe(initialInventory!.stockCount - 2);
+
+    // 7. Super Admin Building verification & Coupons CRUD
+    const pendingBuilding = await BuildingModel.create({
+      code: `BLD-TEST-${Date.now()}`,
+      name: 'Skyline Residency Test',
+      societyFullName: 'Skyline Residency Cooperative',
+      addressLine: '27th Main Rd, HSR Layout Sector 1, Bengaluru 560102',
+      area: 'HSR Layout',
+      city: 'Bengaluru',
+      pinCode: '560102',
+      approvalStatus: 'PENDING',
+    });
+
+    const verifyBuildingRes = await request(app)
+      .patch(`/api/v1/admin/buildings/${String(pendingBuilding._id)}/verification`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ decision: 'APPROVED' });
+    expect(verifyBuildingRes.status).toBe(200);
+    expect(verifyBuildingRes.body.data.approvalStatus).toBe('APPROVED');
+
+    const createCouponRes = await request(app)
+      .post('/api/v1/coupons')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        code: 'TESTBAZAAR25',
+        title: 'Test Flat 25 Off',
+        discountType: 'FIXED',
+        discountValue: 25,
+        minOrderValue: 150,
+      });
+    expect(createCouponRes.status).toBe(201);
+    const createdCouponId = String(createCouponRes.body.data._id);
+
+    const toggleCouponRes = await request(app)
+      .patch(`/api/v1/coupons/${createdCouponId}/toggle`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+    expect(toggleCouponRes.status).toBe(200);
+    expect(toggleCouponRes.body.data.isActive).toBe(false);
+
+    const deleteCouponRes = await request(app)
+      .delete(`/api/v1/coupons/${createdCouponId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(deleteCouponRes.status).toBe(200);
   });
 });

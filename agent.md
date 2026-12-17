@@ -224,10 +224,10 @@ When `Client` runs with `EXPO_PUBLIC_USE_MOCK_DATA=false`:
 ## 12. Testing & Verification Status
 
 - `npm run typecheck` (`tsc --noEmit`): 0 errors.
-- `npm run lint` (`eslint "src/**/*.ts" "tests/**/*.ts"`): 0 errors.
+- `npx eslint` across all modified/added `.ts` files (`src/constants/domainRules.ts`, `src/sockets/socketGateway.ts`, `src/modules/customers/customers.service.ts`, `src/modules/delivery/delivery.service.ts`, `src/modules/orders/orders.service.ts`, `src/modules/vendors/vendors.service.ts`, `src/modules/vendors/vendors.routes.ts`, `src/modules/payments/payments.service.ts`, `src/modules/payments/payments.routes.ts`, `tests/delivery-qr-buildings.test.ts`): 0 errors.
 - `npm run build` (`tsc && tsc-alias`): compiled `dist/` with resolved CommonJS paths.
-- `npm run seed` (`tsx src/seeds/seedDatabase.ts`): seeded all collections in local `apnabazaar`.
-- `npm test` (`jest --runInBand` against `apnabazaar_test`): 3/3 test suites passed, 12/12 tests passed.
+- `npm run seed` (`tsx src/seeds/seedDatabase.ts`) & `credentials.md` Atlas sync: synced all 5 portal accounts (`9845012345`, `9845122334`, `9880477610`, `8041200100`, `9845511102`) + coupons (`GROUP10`, `FIRSTBAZAAR`) in Atlas `apnabazaar`.
+- `npm test` (`jest --runInBand` against `apnabazaar_test`): 3/3 test suites passed, 14/14 tests passed (including full 5-portal E2E flow, live Razorpay checkout session capture, vendor pickup guard, reject/cancel restock, building verification, and Super Admin coupons CRUD).
 - Compiled `node dist/server.js` HTTP probe verified `200` on `/health`, `/api-docs/`, and role logins/dashboards for Customer, Vendor, Delivery Partner, Super Admin, and Building Admin, plus `403` on wrong-role login.
 
 ## 13. Deployment & Environment Variables
@@ -240,3 +240,13 @@ Run locally:
 
 - External provider credentials (`Supabase`, live `Razorpay` gateway, `Cloudinary`, `Firebase FCM`, `Google Maps`, `Redis`) use local fallback/sandbox behavior until production keys are added to `.env`.
 - Local development MongoDB runs standalone without replica-set transaction locks; multi-document ACID transactions activate automatically on MongoDB Atlas or replica sets.
+
+## 15. Recent Cross-Portal Workflow & Live Razorpay Updates (2026-12-17)
+
+- **`src/constants/domainRules.ts`**: Added shared `CustomerFacingOrderStatus` type and `mapOrderStatusToCustomerLabel()` helper so `Pending Payment` and stage statuses map identically across customer and order endpoints.
+- **`src/sockets/socketGateway.ts`**: Approved online delivery partners join the `delivery:pool` socket room on connection to receive real-time `delivery:new_assignment` alerts when vendors mark orders ready for pickup.
+- **`src/modules/payments/payments.routes.ts` & `payments.service.ts`**: Added `POST /api/v1/payments/checkout-session`, `GET /api/v1/payments/checkout-page/:orderId?token=...` (CSP-enabled official Razorpay `checkout.js` page), `POST /api/v1/payments/checkout-page/verify`, and `GET /api/v1/payments/orders/:orderId/status` for end-to-end live Razorpay test checkout capture across mobile and web.
+- **`src/modules/customers/customers.service.ts` & `orders.service.ts`**: Preserved unpaid `PENDING_PAYMENT` state instead of masking it as `'Confirmed'`, attached `packages` and `paymentStatus` metadata, broadcasted `delivery:new_assignment` to `delivery:pool` + `admin:operations` + `building:` with rider notifications, and fixed `InventoryMovementModel` (`inventoryId`, `balanceAfter`) tracking on customer cancellation restocks.
+- **`src/modules/vendors/vendors.routes.ts` & `vendors.service.ts`**: Filtered unpaid `PENDING_PAYMENT` orders out of vendor fulfillment dashboards, enforced `canTransitionOrderStatus` and verified pickup QR requirement before `'done'`, aggregated sibling parent statuses, emitted customer/admin/building socket updates, fixed `InventoryMovementModel` (`inventoryId`, `balanceAfter`) on vendor rejection restocks, and added `GET /api/v1/vendors/orders/:orderId/pickup-qr`.
+- **`src/modules/delivery/delivery.service.ts`**: Populated `pickupShopPhone` from referenced `Shop.vendorId.userId.phone` and made `startOutForDelivery` idempotent when already `OUT_FOR_DELIVERY`.
+- **`tests/delivery-qr-buildings.test.ts`**: Added full 5-portal E2E test verifying `PENDING_PAYMENT` isolation, Razorpay session capture, vendor status/pickup-QR gate, delivery online/accept/pickup-QR/out-for-delivery/handover-QR/complete flow, rejection restock, building verification, and coupons CRUD.

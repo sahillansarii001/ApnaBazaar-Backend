@@ -84,6 +84,19 @@ vendorsRouter.patch(
   })
 );
 
+vendorsRouter.get(
+  '/orders/:orderId/pickup-qr',
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const qrPayload = await vendorsService.getPickupQrForShopOrder({
+      vendorId: principal.vendorId!,
+      actorUserId: principal.userId,
+      shopOrderId: String(req.params.orderId),
+    });
+    sendSuccess(res, qrPayload, 'Pickup verification QR ready');
+  })
+);
+
 vendorsRouter.post(
   '/orders/:orderId/reject',
   validateBody(rejectOrderSchema),

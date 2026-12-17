@@ -131,3 +131,33 @@ export function canTransitionOrderStatus(
   if (fromStatus === toStatus) return true;
   return VALID_ORDER_TRANSITIONS[fromStatus]?.includes(toStatus) ?? false;
 }
+
+export type CustomerFacingOrderStatus =
+  | 'Pending Payment'
+  | 'Confirmed'
+  | 'Preparing'
+  | 'Ready for Pickup'
+  | 'Out for Delivery'
+  | 'Delivered'
+  | 'Cancelled';
+
+export function mapOrderStatusToCustomerLabel(
+  status: string
+): CustomerFacingOrderStatus {
+  const mapping: Record<string, CustomerFacingOrderStatus> = {
+    PENDING_PAYMENT: 'Pending Payment',
+    CONFIRMED: 'Confirmed',
+    ACCEPTED: 'Preparing',
+    PREPARING: 'Preparing',
+    READY_FOR_PICKUP: 'Ready for Pickup',
+    ASSIGNED_FOR_DELIVERY: 'Ready for Pickup',
+    PICKED_UP: 'Out for Delivery',
+    OUT_FOR_DELIVERY: 'Out for Delivery',
+    DELIVERED: 'Delivered',
+    CANCELLED: 'Cancelled',
+    REFUND_PENDING: 'Cancelled',
+    REFUNDED: 'Cancelled',
+    FAILED: 'Cancelled',
+  };
+  return mapping[status] ?? 'Pending Payment';
+}

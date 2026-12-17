@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import jwt from 'jsonwebtoken';
 import { env, integrationFlags } from '@/config/env';
 import {
   generatePaymentSignature,
@@ -7,14 +8,18 @@ import {
   verifyRazorpayWebhookSignature,
 } from '@/integrations/razorpay/razorpayAdapter';
 import {
+  CustomerModel,
   OrderModel,
   PaymentModel,
   RefundModel,
   ShopOrderModel,
+  UserModel,
+  UserProfileModel,
   WebhookEventModel,
 } from '@/models';
 import { notificationsService } from '@/modules/notifications/notifications.service';
 import { ordersService } from '@/modules/orders/orders.service';
+import { toPaise } from '@/utils/money';
 import {
   BadRequestError,
   ForbiddenError,
@@ -305,5 +310,236 @@ export const paymentsService = {
     );
 
     return refund.toObject();
+  },
+
+  async getOrderPaymentStatus(orderId: string, customerId: string) {
+    const order = await OrderModel.findOne({ _id: orderId, customerId }).lean();
+    if (!order) throw new NotFoundError('Order not found');
+    const payment = await PaymentModel.findOne({ orderId: order._id }).lean();
+    return {
+      orderId: String(order._id),
+      orderNumber: order.orderNumber,
+      payableTotal: order.payableTotal,
+      paymentMethod: order.paymentMethod,
+      paymentStatus: order.paymentStatus,
+      overallStatus: order.overallStatus,
+      razorpayOrderId: payment?.razorpayOrderId,
+      razorpayPaymentId: payment?.razorpayPaymentId,
+    };
+  },
+
+  async createCheckoutSession(params: {
+    orderId: string;
+    customerId: string;
+    actorUserId: string;
+  }) {
+    const order = await OrderModel.findOne({
+      _id: params.orderId,
+      customerId: params.customerId,
+    }).lean();
+    if (!order) throw new NotFoundError('Order not found');
+    if (order.paymentStatus === 'CAPTURED') {
+      return {
+        alreadyCaptured: true,
+        orderId: String(order._id),
+        orderNumber: order.orderNumber,
+      };
+    }
+
+    const payment = await PaymentModel.findOne({ orderId: order._id }).lean();
+    if (!payment?.razorpayOrderId) {
+      throw new BadRequestError('Razorpay order ID not initialized for this order');
+    }
+
+    const checkoutToken = jwt.sign(
+      {
+        sub: params.actorUserId,
+        purpose: 'RAZORPAY_CHECKOUT_WEB',
+        orderId: String(order._id),
+        customerId: params.customerId,
+        razorpayOrderId: payment.razorpayOrderId,
+      },
+      env.JWT_SECRET,
+      { expiresIn: '20m', issuer: 'apnabazaar-api' }
+    );
+
+    return {
+      alreadyCaptured: false,
+      orderId: String(order._id),
+      orderNumber: order.orderNumber,
+      checkoutToken,
+      checkoutPath: `/payments/checkout-page/${String(order._id)}?token=${encodeURIComponent(checkoutToken)}`,
+      keyId: env.RAZORPAY_KEY_ID || 'rzp_test_sandbox',
+      razorpayOrderId: payment.razorpayOrderId,
+      amountPaise: toPaise(order.payableTotal),
+      currency: 'INR',
+    };
+  },
+
+  async renderRazorpayCheckoutHtml(params: { orderId: string; checkoutToken: string }) {
+    let claims: jwt.JwtPayload;
+    try {
+      claims = jwt.verify(params.checkoutToken, env.JWT_SECRET, {
+        issuer: 'apnabazaar-api',
+      }) as jwt.JwtPayload;
+    } catch {
+      throw new UnauthorizedError('Checkout payment link expired. Return to the app and retry.');
+    }
+
+    if (
+      claims.purpose !== 'RAZORPAY_CHECKOUT_WEB' ||
+      claims.orderId !== params.orderId
+    ) {
+      throw new UnauthorizedError('Invalid checkout payment token');
+    }
+
+    const order = await OrderModel.findById(params.orderId).lean();
+    const payment = order ? await PaymentModel.findOne({ orderId: order._id }).lean() : null;
+    if (!order || !payment?.razorpayOrderId) {
+      throw new NotFoundError('Pending payment order not found');
+    }
+
+    if (order.paymentStatus === 'CAPTURED') {
+      return `<!doctype html><html><body style="font-family:sans-serif;padding:32px;text-align:center;background:#f7faf8;color:#111;"><h2 style="color:#176B45;">Payment Already Verified</h2><p>Order ${order.orderNumber} is already confirmed. You can close this window and return to Apna बाजार.</p></body></html>`;
+    }
+
+    const customer = await CustomerModel.findById(order.customerId).lean();
+    const [user, profile] = customer
+      ? await Promise.all([
+          UserModel.findById(customer.userId).lean(),
+          UserProfileModel.findOne({ userId: customer.userId }).lean(),
+        ])
+      : [null, null];
+
+    const configJson = JSON.stringify({
+      key: env.RAZORPAY_KEY_ID,
+      amount: toPaise(order.payableTotal),
+      currency: 'INR',
+      name: 'Apna बाजार',
+      description: `Order ${order.orderNumber} • Har Zaroorat Ka Ek Bazaar`,
+      orderId: payment.razorpayOrderId,
+      internalOrderId: String(order._id),
+      orderNumber: order.orderNumber,
+      checkoutToken: params.checkoutToken,
+      prefill: {
+        name: profile?.fullName ?? 'Apna Bazaar Customer',
+        email: user?.email ?? '',
+        contact: user?.phone ?? '',
+      },
+    });
+
+    return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Apna बाजार • Razorpay Checkout</title>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#f4f8f5;color:#111827;margin:0;padding:24px;display:flex;justify-content:center;align-items:center;min-height:90vh;">
+  <div style="max-width:420px;width:100%;background:#fff;border-radius:16px;padding:24px;box-shadow:0 8px 24px rgba(0,0,0,0.08);text-align:center;">
+    <h2 style="margin:0 0 8px;color:#176B45;">Apna बाजार Checkout</h2>
+    <p id="status" style="color:#4b5563;font-size:14px;line-height:1.5;">Opening Razorpay Test Checkout for order ${order.orderNumber} (₹${order.payableTotal})...</p>
+    <button id="payBtn" style="margin-top:16px;background:#176B45;color:#fff;border:0;border-radius:10px;padding:12px 20px;font-size:15px;font-weight:600;cursor:pointer;width:100%;">Pay ₹${order.payableTotal} Now</button>
+  </div>
+  <script>
+    const cfg = ${configJson};
+    const statusEl = document.getElementById('status');
+    const payBtn = document.getElementById('payBtn');
+
+    function launchRazorpay() {
+      if (typeof Razorpay === 'undefined') {
+        statusEl.textContent = 'Unable to load Razorpay script. Check your internet connection and tap Retry.';
+        payBtn.textContent = 'Retry Razorpay Checkout';
+        return;
+      }
+      const rzp = new Razorpay({
+        key: cfg.key,
+        amount: cfg.amount,
+        currency: cfg.currency,
+        name: cfg.name,
+        description: cfg.description,
+        order_id: cfg.orderId,
+        prefill: cfg.prefill,
+        theme: { color: '#176B45' },
+        handler: async function (response) {
+          statusEl.textContent = 'Verifying payment signature with Apna बाजार...';
+          payBtn.disabled = true;
+          try {
+            const verifyRes = await fetch('/api/v1/payments/checkout-page/verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                checkoutToken: cfg.checkoutToken,
+                razorpayOrderId: response.razorpay_order_id,
+                razorpayPaymentId: response.razorpay_payment_id,
+                razorpaySignature: response.razorpay_signature
+              })
+            });
+            const data = await verifyRes.json();
+            if (verifyRes.ok && data.success) {
+              statusEl.textContent = 'Payment Confirmed! Order ' + cfg.orderNumber + ' is sent to the shop. Return to the Apna बाजार app.';
+              payBtn.style.display = 'none';
+              if (window.opener) {
+                window.opener.postMessage({ type: 'APNA_BAZAAR_PAYMENT_VERIFIED', orderId: cfg.internalOrderId }, '*');
+                setTimeout(() => window.close(), 1200);
+              }
+            } else {
+              statusEl.textContent = (data && data.message) || 'Signature verification failed.';
+              payBtn.disabled = false;
+            }
+          } catch (err) {
+            statusEl.textContent = 'Verification request failed. Return to app and tap Check Status.';
+            payBtn.disabled = false;
+          }
+        },
+        modal: {
+          ondismiss: function () {
+            statusEl.textContent = 'Payment modal closed before completion. Tap below to retry, or return to app to cancel or use Cash on Delivery.';
+          }
+        }
+      });
+      rzp.open();
+    }
+
+    payBtn.addEventListener('click', launchRazorpay);
+    window.addEventListener('load', launchRazorpay);
+  </script>
+</body>
+</html>`;
+  },
+
+  async verifyCheckoutSessionAndCapture(params: {
+    checkoutToken: string;
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature: string;
+  }) {
+    let claims: jwt.JwtPayload;
+    try {
+      claims = jwt.verify(params.checkoutToken, env.JWT_SECRET, {
+        issuer: 'apnabazaar-api',
+      }) as jwt.JwtPayload;
+    } catch {
+      throw new UnauthorizedError('Checkout payment session expired');
+    }
+
+    if (
+      claims.purpose !== 'RAZORPAY_CHECKOUT_WEB' ||
+      typeof claims.orderId !== 'string' ||
+      typeof claims.customerId !== 'string' ||
+      typeof claims.sub !== 'string'
+    ) {
+      throw new UnauthorizedError('Invalid checkout payment session token');
+    }
+
+    return this.verifyRazorpaySignatureAndCapture({
+      orderId: claims.orderId,
+      customerId: claims.customerId,
+      actorUserId: claims.sub,
+      razorpayOrderId: params.razorpayOrderId,
+      razorpayPaymentId: params.razorpayPaymentId,
+      razorpaySignature: params.razorpaySignature,
+    });
   },
 };

@@ -1,6 +1,7 @@
 import { env } from '@/config/env';
 import {
   canTransitionOrderStatus,
+  mapOrderStatusToCustomerLabel,
   type PaymentMethod,
 } from '@/constants/domainRules';
 import { calculateRouteMetrics } from '@/integrations/maps/googleMapsAdapter';
@@ -14,9 +15,11 @@ import {
   CustomerModel,
   DeliveryAssignmentModel,
   DeliveryPackageModel,
+  DeliveryPartnerModel,
   DeliveryStopModel,
   GroupCampaignModel,
   InventoryModel,
+  InventoryMovementModel,
   OrderItemModel,
   OrderModel,
   OrderStatusHistoryModel,
@@ -79,19 +82,6 @@ export const ordersService = {
       const orderPackages = packages.filter((pkg) =>
         childShopOrders.some((so) => String(so._id) === String(pkg.shopOrderId))
       );
-
-      const statusDisplay: Record<
-        string,
-        'Confirmed' | 'Preparing' | 'Out for Delivery' | 'Delivered'
-      > = {
-        DELIVERED: 'Delivered',
-        OUT_FOR_DELIVERY: 'Out for Delivery',
-        PICKED_UP: 'Out for Delivery',
-        PREPARING: 'Preparing',
-        ACCEPTED: 'Preparing',
-        READY_FOR_PICKUP: 'Preparing',
-      };
-
       const shopNames = childShopOrders
         .map((so) => {
           const shop = so.shopId as unknown as { name?: string };
@@ -102,14 +92,23 @@ export const ordersService = {
       return {
         id: String(order._id),
         orderNumber: order.orderNumber,
-        shopSummary: shopNames.join(' + ') || 'Sharma Grocery',
+        shopSummary: shopNames.join(' + ') || 'Local Kirana',
         itemsSummary:
           items.map((i) => `${i.productName} (${i.quantity})`).join(' + ') || 'Grocery Order',
         totalAmount: order.payableTotal,
         savingsAmount: order.groupSavingsAmount,
-        status: statusDisplay[order.overallStatus] ?? 'Confirmed',
+        status: mapOrderStatusToCustomerLabel(order.overallStatus),
         rawStatus: order.overallStatus,
+        paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus,
+        paymentLabel:
+          order.paymentStatus === 'REFUNDED'
+            ? 'Refunded'
+            : order.paymentStatus === 'CAPTURED'
+              ? `Paid (${order.paymentMethod})`
+              : order.paymentMethod === 'COD'
+                ? 'COD'
+                : `Payment Pending (${order.paymentMethod})`,
         placedAtText: order.placedAt.toLocaleDateString('en-IN', {
           day: '2-digit',
           month: 'short',
@@ -488,6 +487,11 @@ export const ordersService = {
     const order = await OrderModel.findById(params.orderId);
     if (!order) throw new NotFoundError('Order not found');
 
+    const previousStatus = order.overallStatus;
+    if (previousStatus === 'CONFIRMED') {
+      return order.toObject();
+    }
+
     order.overallStatus = 'CONFIRMED';
     await order.save();
 
@@ -495,6 +499,16 @@ export const ordersService = {
       { orderId: order._id },
       { $set: { status: 'CONFIRMED' } }
     );
+
+    if (previousStatus === 'PENDING_PAYMENT') {
+      await OrderStatusHistoryModel.create({
+        orderId: order._id,
+        fromStatus: previousStatus,
+        toStatus: 'CONFIRMED',
+        changedByUserId: params.actorUserId,
+        note: 'Online payment verified via Razorpay',
+      });
+    }
 
     const [shopOrders, customer] = await Promise.all([
       ShopOrderModel.find({ orderId: order._id }).lean(),
@@ -745,14 +759,40 @@ export const ordersService = {
       ]);
     }
 
-    // Broadcast new delivery request ONLY when vendor marks ready for pickup
-    emitSocketEvent('admin:operations', 'delivery:new_assignment', {
+    const assignmentPayload = {
       assignmentId: String(assignment._id),
+      orderId: String(order._id),
       orderNumber: order.orderNumber,
       payoutAmount: assignment.payoutAmount,
       pickupShop: primaryShop?.name ?? 'Local Kirana',
       dropAddress: order.deliveryAddressSnapshot,
-    });
+    };
+
+    // Broadcast new delivery request ONLY when vendor marks ready for pickup
+    emitSocketEvent('delivery:pool', 'delivery:new_assignment', assignmentPayload);
+    emitSocketEvent('admin:operations', 'delivery:new_assignment', assignmentPayload);
+    if (building?._id) {
+      emitSocketEvent(`building:${String(building._id)}`, 'building:delivery_updated', {
+        orderId: String(order._id),
+        status: 'READY_FOR_PICKUP',
+      });
+    }
+
+    const onlinePartners = await DeliveryPartnerModel.find({
+      isOnline: true,
+      verificationStatus: 'APPROVED',
+    })
+      .select('userId')
+      .limit(20)
+      .lean();
+    for (const rider of onlinePartners) {
+      await notificationsService.createAndQueue({
+        userId: String(rider.userId),
+        title: `New Delivery Request • ${order.orderNumber}`,
+        body: `Pickup from ${primaryShop?.name ?? 'Local Shop'} • Earn ₹${assignment.payoutAmount}.`,
+        category: 'DELIVERY_ASSIGNMENT',
+      });
+    }
 
     return assignment.toObject();
   },
@@ -777,12 +817,95 @@ export const ordersService = {
     }
 
     const previousStatus = order.overallStatus;
+    if (previousStatus === 'CANCELLED') {
+      return order.toObject();
+    }
+
     order.overallStatus = 'CANCELLED';
     await order.save();
+
+    const childShopOrders = await ShopOrderModel.find({ orderId: order._id });
+    const cancelledShopOrderIds = childShopOrders.map((so) => so._id);
+    const items = await OrderItemModel.find({
+      shopOrderId: { $in: cancelledShopOrderIds },
+    }).lean();
+
+    for (const item of items) {
+      const updatedInventory = await InventoryModel.findOneAndUpdate(
+        { productId: item.productId, shopId: { $in: childShopOrders.map((so) => so.shopId) } },
+        { $inc: { stockCount: item.quantity } },
+        { new: true }
+      );
+      if (updatedInventory) {
+        if (updatedInventory.isLowStock && updatedInventory.stockCount > updatedInventory.lowStockThreshold) {
+          updatedInventory.isLowStock = false;
+          await updatedInventory.save();
+        }
+        await InventoryMovementModel.create({
+          inventoryId: updatedInventory._id,
+          delta: item.quantity,
+          balanceAfter: updatedInventory.stockCount,
+          reason: 'CUSTOMER_CANCELLED_RESTOCK',
+          referenceId: String(order._id),
+          actorUserId: params.actorUserId,
+        });
+      }
+    }
+
+    if (previousStatus !== 'PENDING_PAYMENT') {
+      for (const shopOrder of childShopOrders) {
+        const shop = await ShopModel.findById(shopOrder.shopId).lean();
+        if (shop) {
+          const vendor = await VendorModel.findById(shop.vendorId);
+          if (vendor) {
+            vendor.pendingSettlement = Math.max(
+              0,
+              roundRupees(vendor.pendingSettlement - shopOrder.netShopAmount)
+            );
+            vendor.totalRevenue = Math.max(
+              0,
+              roundRupees(vendor.totalRevenue - shopOrder.subtotal)
+            );
+            await vendor.save();
+          }
+          emitSocketEvent(`shop:${String(shop._id)}`, 'order:status_updated', {
+            orderId: String(order._id),
+            status: 'CANCELLED',
+          });
+        }
+      }
+      await VendorSettlementModel.updateMany(
+        { orderId: order._id, status: 'PENDING' },
+        { $set: { status: 'ON_HOLD' } }
+      );
+    }
 
     await ShopOrderModel.updateMany(
       { orderId: order._id },
       { $set: { status: 'CANCELLED' } }
+    );
+
+    const assignment = await DeliveryAssignmentModel.findOneAndUpdate(
+      { orderId: order._id, status: { $in: ['PENDING_ACCEPTANCE', 'ACCEPTED'] } },
+      { $set: { status: 'CANCELLED' } },
+      { new: true }
+    ).lean();
+    if (assignment?.partnerId) {
+      emitSocketEvent(`delivery:${String(assignment.partnerId)}`, 'order:status_updated', {
+        orderId: String(order._id),
+        status: 'CANCELLED',
+      });
+    }
+    if (assignment?.buildingId) {
+      emitSocketEvent(`building:${String(assignment.buildingId)}`, 'building:delivery_updated', {
+        orderId: String(order._id),
+        status: 'CANCELLED',
+      });
+    }
+
+    await QRTokenModel.updateMany(
+      { orderId: order._id, usedAt: { $exists: false } },
+      { $set: { revokedAt: new Date() } }
     );
 
     await OrderStatusHistoryModel.create({
@@ -791,6 +914,15 @@ export const ordersService = {
       toStatus: 'CANCELLED',
       changedByUserId: params.actorUserId,
       note: params.reason ?? 'Cancelled by customer',
+    });
+
+    emitSocketEvent(`user:${params.actorUserId}`, 'order:status_updated', {
+      orderId: String(order._id),
+      status: 'CANCELLED',
+    });
+    emitSocketEvent('admin:operations', 'order:status_updated', {
+      orderId: String(order._id),
+      status: 'CANCELLED',
     });
 
     return order.toObject();
