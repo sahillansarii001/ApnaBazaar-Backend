@@ -7,7 +7,6 @@ const environmentSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   API_BASE_URL: z.string().url().default('http://localhost:4000'),
-  FRONTEND_URL: z.string().default('http://localhost:8081'),
   ALLOWED_ORIGINS: z
     .string()
     .default('http://localhost:8081,http://localhost:19006,http://localhost:3000'),

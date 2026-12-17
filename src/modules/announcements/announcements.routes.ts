@@ -37,12 +37,16 @@ announcementsRouter.get(
 
     if (principal.activeRole === 'BUILDING_ADMIN' && principal.buildingId) {
       targetBuildingIds = [principal.buildingId];
-    } else {
+    } else if (principal.activeRole !== 'SUPER_ADMIN') {
       const memberships = await ResidentMembershipModel.find({
         userId: principal.userId,
         status: 'APPROVED',
       }).lean();
       targetBuildingIds = memberships.map((m) => String(m.buildingId));
+      if (targetBuildingIds.length === 0) {
+        sendSuccess(res, [], 'Announcements fetched');
+        return;
+      }
     }
 
     const announcements = await AnnouncementModel.find({

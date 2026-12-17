@@ -56,6 +56,12 @@ export type GroupCampaignStatus =
 
 export type ShortfallPolicy = 'CANCEL_AND_REFUND' | 'OFFER_REGULAR_WITH_CONSENT';
 export type CampaignFundingSource = 'VENDOR' | 'PLATFORM_COFUNDED';
+export type BuildingBulkOrderStatus =
+  | 'OPEN'
+  | 'ACCEPTED'
+  | 'OUT_FOR_DELIVERY'
+  | 'DELIVERED'
+  | 'CANCELLED';
 
 export type AssignmentStatus =
   | 'PENDING_ACCEPTANCE'

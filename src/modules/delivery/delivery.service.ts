@@ -8,6 +8,7 @@ import {
   DeliveryStopModel,
   OrderModel,
   OrderStatusHistoryModel,
+  PaymentModel,
   ShopModel,
   ShopOrderModel,
   VendorModel,
@@ -113,9 +114,13 @@ export const deliveryService = {
         pickupShopName: firstPickup?.title ?? 'Local Kirana',
         pickupShopPhone: firstPickup ? shopPhoneById.get(String(firstPickup.shopId)) ?? '' : '',
         pickupAddressLine: firstPickup?.addressLine ?? 'Indiranagar',
+        pickupLatitude: firstPickup?.latitude ?? 12.9784,
+        pickupLongitude: firstPickup?.longitude ?? 77.6408,
         pickupDistanceText: `${firstPickup?.distanceKm ?? 0.6} km left`,
         dropTitle: assignment.dropTitle,
         dropAddressLine: assignment.dropAddressLine,
+        dropLatitude: assignment.dropLat ?? 12.9716,
+        dropLongitude: assignment.dropLng ?? 77.6412,
         dropCustomerName: assignment.dropCustomerName,
         dropCustomerPhone: assignment.dropCustomerPhone,
         dropNote: assignment.dropNote ?? '',
@@ -138,7 +143,7 @@ export const deliveryService = {
     const computedTodayDeliveries = completedAssignments.length;
     const computedTodayEarnings = completedAssignments.reduce((sum, a) => sum + (a.payoutAmount || 0), 0);
     const computedCompletedTrips = completedAssignments.length;
-    const computedAvailableBalance = partner.availableBalance > 0 ? partner.availableBalance : computedTodayEarnings;
+    const computedAvailableBalance = partner.availableBalance;
 
     const mappedPayouts = payouts.length > 0
       ? payouts.map((entry) => ({
@@ -325,11 +330,12 @@ export const deliveryService = {
 
     const updatedShopOrders = await ShopOrderModel.find({
       orderId: claimed.orderId,
+      status: { $nin: ['CANCELLED', 'REFUNDED', 'FAILED'] },
     })
       .select('shopId')
       .lean();
     await ShopOrderModel.updateMany(
-      { orderId: claimed.orderId },
+      { orderId: claimed.orderId, status: { $nin: ['CANCELLED', 'REFUNDED', 'FAILED'] } },
       { $set: { status: 'ASSIGNED_FOR_DELIVERY' } }
     );
     const updatedOrder = await OrderModel.findByIdAndUpdate(
@@ -436,7 +442,7 @@ export const deliveryService = {
         actorUserId: params.actorUserId,
       }),
       ShopOrderModel.updateMany(
-        { orderId: assignment.orderId },
+        { orderId: assignment.orderId, status: { $nin: ['CANCELLED', 'REFUNDED', 'FAILED'] } },
         { $set: { status: 'OUT_FOR_DELIVERY' } }
       ),
       OrderModel.findByIdAndUpdate(assignment.orderId, {
@@ -464,6 +470,7 @@ export const deliveryService = {
     }
     const shopOrdersOut = await ShopOrderModel.find({
       orderId: assignment.orderId,
+      status: { $nin: ['CANCELLED', 'REFUNDED', 'FAILED'] },
     })
       .select('shopId')
       .lean();
@@ -499,6 +506,10 @@ export const deliveryService = {
       partnerId: params.partnerId,
     });
     if (!assignment) throw new NotFoundError('Assignment not found');
+
+    if (assignment.status === 'DELIVERED') {
+      return assignment.toObject();
+    }
 
     if (params.handoverQrToken?.trim()) {
       await qrService.verifyScannedQrToken({
@@ -541,7 +552,7 @@ export const deliveryService = {
     });
 
     await ShopOrderModel.updateMany(
-      { orderId: assignment.orderId },
+      { orderId: assignment.orderId, status: { $nin: ['CANCELLED', 'REFUNDED', 'FAILED'] } },
       { $set: { status: 'DELIVERED' } }
     );
 
@@ -552,6 +563,12 @@ export const deliveryService = {
     )
       .populate('customerId')
       .lean();
+
+    // Mark COD payment captured upon confirmed delivery handover while leaving online payments untouched.
+    await PaymentModel.updateMany(
+      { orderId: assignment.orderId, provider: 'COD', status: 'PENDING' },
+      { $set: { status: 'CAPTURED', capturedAt: new Date() } }
+    );
 
     await OrderStatusHistoryModel.create({
       orderId: assignment.orderId,
@@ -585,7 +602,10 @@ export const deliveryService = {
     });
 
     // Release vendor pending settlement into available balance
-    const shopOrders = await ShopOrderModel.find({ orderId: assignment.orderId }).lean();
+    const shopOrders = await ShopOrderModel.find({
+      orderId: assignment.orderId,
+      status: { $nin: ['CANCELLED', 'REFUNDED', 'FAILED'] },
+    }).lean();
     for (const shopOrder of shopOrders) {
       const shop = await ShopModel.findById(shopOrder.shopId).lean();
       if (shop) {
@@ -595,8 +615,13 @@ export const deliveryService = {
             0,
             roundRupees(vendorDoc.pendingSettlement - shopOrder.netShopAmount)
           );
+          const creditAmount = shopOrder.netShopAmount;
+          const dueOffset = Math.min(vendorDoc.balanceDue ?? 0, creditAmount);
+          if (dueOffset > 0) {
+            vendorDoc.balanceDue = roundRupees((vendorDoc.balanceDue ?? 0) - dueOffset);
+          }
           vendorDoc.availableBalance = roundRupees(
-            vendorDoc.availableBalance + shopOrder.netShopAmount
+            vendorDoc.availableBalance + roundRupees(creditAmount - dueOffset)
           );
           await vendorDoc.save();
         }

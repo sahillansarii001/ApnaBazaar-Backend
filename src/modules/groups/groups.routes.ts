@@ -128,6 +128,9 @@ groupsRouter.post(
     const created = await groupsService.createCampaign({
       creatorUserId: principal.userId,
       ...body,
+      ...(principal.activeRole === 'BUILDING_ADMIN' && principal.buildingId
+        ? { creatorBuildingId: principal.buildingId }
+        : {}),
     });
     sendCreated(res, created, 'Group campaign launched');
   })
@@ -192,7 +195,8 @@ groupsRouter.post(
     const principal = getPrincipal(req);
     const result = await groupsService.placeConsolidatedGroupOrder(
       String(req.params.dealId),
-      principal.userId
+      principal.userId,
+      { activeRole: principal.activeRole, buildingId: principal.buildingId }
     );
     sendSuccess(res, result, 'Consolidated group order submitted to vendor');
   })
@@ -221,7 +225,8 @@ groupsRouter.post(
     const principal = getPrincipal(req);
     const result = await groupsService.completeCampaign(
       String(req.params.dealId),
-      principal.userId
+      principal.userId,
+      { enforceVendorOwnership: principal.activeRole === 'VENDOR' }
     );
     sendSuccess(res, result, 'Group campaign completed');
   })

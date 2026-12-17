@@ -1,5 +1,6 @@
 import { Schema, model, type Document, type Types } from 'mongoose';
 import type {
+  BuildingBulkOrderStatus,
   CampaignFundingSource,
   CouponDiscountType,
   GroupCampaignStatus,
@@ -167,6 +168,99 @@ const groupParticipantSchema = new Schema<GroupParticipantDocument>(
   { timestamps: true }
 );
 groupParticipantSchema.index({ campaignId: 1, userId: 1 }, { unique: true });
+
+export interface BuildingBulkOrderParticipant {
+  userId: Types.ObjectId;
+  name: string;
+  flatLabel: string;
+  quantity: number;
+}
+
+export interface BuildingBulkOrderDocument extends Document {
+  _id: Types.ObjectId;
+  bulkOrderNumber: string;
+  buildingId?: Types.ObjectId;
+  buildingName: string;
+  campaignId?: Types.ObjectId;
+  campaignCode?: string;
+  createdByUserId: Types.ObjectId;
+  productId: Types.ObjectId;
+  productName: string;
+  packLabel: string;
+  quantity: number;
+  unitPrice: number;
+  totalAmount: number;
+  participants: BuildingBulkOrderParticipant[];
+  status: BuildingBulkOrderStatus;
+  acceptedByVendorId?: Types.ObjectId;
+  acceptedByShopId?: Types.ObjectId;
+  acceptedByUserId?: Types.ObjectId;
+  acceptedAt?: Date;
+  outForDeliveryAt?: Date;
+  deliveredAt?: Date;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+const buildingBulkOrderSchema = new Schema<BuildingBulkOrderDocument>(
+  {
+    bulkOrderNumber: { type: String, required: true, unique: true },
+    buildingId: { type: Schema.Types.ObjectId, ref: 'Building', index: true },
+    buildingName: { type: String, required: true },
+    campaignId: { type: Schema.Types.ObjectId, ref: 'GroupCampaign', index: true },
+    campaignCode: { type: String },
+    createdByUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    productId: { type: Schema.Types.ObjectId, ref: 'Product', required: true },
+    productName: { type: String, required: true },
+    packLabel: { type: String, required: true },
+    quantity: { type: Number, required: true, min: 1 },
+    unitPrice: { type: Number, required: true },
+    totalAmount: { type: Number, required: true },
+    participants: [
+      {
+        _id: false,
+        userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        name: { type: String, required: true },
+        flatLabel: { type: String, required: true },
+        quantity: { type: Number, required: true },
+      },
+    ],
+    status: {
+      type: String,
+      enum: ['OPEN', 'ACCEPTED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'],
+      default: 'OPEN',
+      index: true,
+    },
+    acceptedByVendorId: { type: Schema.Types.ObjectId, ref: 'Vendor' },
+    acceptedByShopId: { type: Schema.Types.ObjectId, ref: 'Shop' },
+    acceptedByUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+    acceptedAt: { type: Date },
+    outForDeliveryAt: { type: Date },
+    deliveredAt: { type: Date },
+    paymentMethod: {
+      type: String,
+      enum: ['UPI', 'CARD', 'NET_BANKING', 'COD'],
+      default: 'COD',
+    },
+    paymentStatus: {
+      type: String,
+      enum: [
+        'PENDING',
+        'AUTHORIZED',
+        'CAPTURED',
+        'FAILED',
+        'REFUND_PENDING',
+        'REFUNDED',
+        'PARTIALLY_REFUNDED',
+      ],
+      default: 'PENDING',
+    },
+  },
+  { timestamps: true }
+);
+buildingBulkOrderSchema.index({ status: 1, createdAt: -1 });
 
 export interface OrderDocument extends Document {
   _id: Types.ObjectId;
@@ -395,6 +489,8 @@ export interface RefundDocument extends Document {
   status: RefundStatus;
   reviewedById?: Types.ObjectId;
   processedAt?: Date;
+  previousOrderStatus?: string;
+  previousShopOrderStatuses?: { shopOrderId: Types.ObjectId; status: string }[];
 }
 
 const refundSchema = new Schema<RefundDocument>(
@@ -413,6 +509,14 @@ const refundSchema = new Schema<RefundDocument>(
     },
     reviewedById: { type: Schema.Types.ObjectId, ref: 'User' },
     processedAt: { type: Date },
+    previousOrderStatus: { type: String },
+    previousShopOrderStatuses: [
+      {
+        _id: false,
+        shopOrderId: { type: Schema.Types.ObjectId, ref: 'ShopOrder' },
+        status: { type: String },
+      },
+    ],
   },
   { timestamps: true }
 );
@@ -524,6 +628,10 @@ export const GroupDiscountTierModel = model<GroupDiscountTierDocument>(
 export const GroupParticipantModel = model<GroupParticipantDocument>(
   'GroupParticipant',
   groupParticipantSchema
+);
+export const BuildingBulkOrderModel = model<BuildingBulkOrderDocument>(
+  'BuildingBulkOrder',
+  buildingBulkOrderSchema
 );
 export const OrderModel = model<OrderDocument>('Order', orderSchema);
 export const ShopOrderModel = model<ShopOrderDocument>('ShopOrder', shopOrderSchema);

@@ -20,6 +20,7 @@ import { analyticsRouter } from '@/modules/analytics/analytics.routes';
 import { announcementsRouter } from '@/modules/announcements/announcements.routes';
 import { authRouter } from '@/modules/auth/auth.routes';
 import { buildingsRouter } from '@/modules/buildings/buildings.routes';
+import { bulkOrdersRouter } from '@/modules/bulkOrders/bulkOrders.routes';
 import { cartRouter } from '@/modules/cart/cart.routes';
 import { categoriesRouter } from '@/modules/categories/categories.routes';
 import { couponsRouter } from '@/modules/coupons/coupons.routes';
@@ -144,6 +145,7 @@ export function createApp() {
   v1Router.use('/inventory', inventoryRouter);
   v1Router.use('/cart', cartRouter);
   v1Router.use('/groups', groupsRouter);
+  v1Router.use('/bulk-orders', bulkOrdersRouter);
   v1Router.use('/orders', ordersRouter);
   v1Router.use('/payments', paymentsRouter);
   v1Router.use('/refunds', refundsRouter);

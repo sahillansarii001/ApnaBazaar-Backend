@@ -5,6 +5,7 @@ import type {
 } from '@/constants/domainRules';
 import { scheduleGroupDeadlineJob } from '@/jobs/queueManager';
 import {
+  BuildingModel,
   GroupCampaignModel,
   GroupDiscountTierModel,
   GroupParticipantModel,
@@ -18,7 +19,9 @@ import {
   ShopOrderModel,
   UserModel,
   UserProfileModel,
+  VendorModel,
 } from '@/models';
+import { bulkOrdersService } from '@/modules/bulkOrders/bulkOrders.service';
 import { notificationsService } from '@/modules/notifications/notifications.service';
 import { emitSocketEvent } from '@/sockets/socketGateway';
 import {
@@ -39,14 +42,149 @@ export interface TierDefinitionInput {
   pricePerUnit: number;
 }
 
+async function generateUniqueCampaignCode(): Promise<string> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const candidate = `#GRP-${Math.floor(100000 + Math.random() * 900000)}`;
+    if (!(await GroupCampaignModel.exists({ campaignCode: candidate }))) return candidate;
+  }
+  return `#GRP-${Date.now()}`;
+}
+
+async function generateUniqueGroupOrderNumber(): Promise<string> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const candidate = `#AB-${Math.floor(100000 + Math.random() * 900000)}`;
+    if (!(await OrderModel.exists({ orderNumber: candidate }))) return candidate;
+  }
+  return `#AB-${Date.now()}`;
+}
+
+async function resolveBuildingIdForCampaign(params: {
+  buildingName: string;
+}): Promise<string | undefined> {
+  const trimmed = params.buildingName.trim();
+  if (!trimmed) return undefined;
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const building = await BuildingModel.findOne({
+    deletedAt: { $exists: false },
+    $or: [
+      { name: { $regex: `^${escaped}$`, $options: 'i' } },
+      { societyFullName: { $regex: `^${escaped}$`, $options: 'i' } },
+    ],
+  }).lean();
+  return building ? String(building._id) : undefined;
+}
+
 export function resolveTierPriceForQuantity(
   tiers: Array<{ minQuantity: number; pricePerUnit: number }>,
   combinedQuantity: number,
   fallbackRegularPrice: number
 ): number {
-  const sortedTiers = [...tiers].sort((first, second) => second.minQuantity - first.minQuantity);
+  const sortedTiers = [...tiers].sort((first, second) => {
+    if (second.minQuantity !== first.minQuantity) {
+      return second.minQuantity - first.minQuantity;
+    }
+    return first.pricePerUnit - second.pricePerUnit;
+  });
   const matched = sortedTiers.find((tier) => combinedQuantity >= tier.minQuantity);
   return matched ? matched.pricePerUnit : fallbackRegularPrice;
+}
+
+export function buildDefaultGroupDiscountTiers(params: {
+  targetQuantity: number;
+  unitLabel: string;
+  regularPrice: number;
+  sellingPrice: number;
+}): TierDefinitionInput[] {
+  const { targetQuantity, unitLabel, regularPrice, sellingPrice } = params;
+  if (!Number.isInteger(targetQuantity) || targetQuantity < 4) {
+    throw new BadRequestError('Target quantity must be an integer of at least 4');
+  }
+
+  // Keep all 4 tiers strictly increasing and contiguous across every allowed targetQuantity.
+  const tier1Max = Math.min(
+    targetQuantity - 3,
+    Math.max(1, Math.floor(targetQuantity * 0.19))
+  );
+  const tier2Min = tier1Max + 1;
+  const tier2Max = Math.min(
+    targetQuantity - 2,
+    Math.max(tier2Min, Math.floor(targetQuantity * 0.49))
+  );
+  const tier3Min = tier2Max + 1;
+  const tier3Max = targetQuantity - 1;
+
+  return [
+    {
+      rangeLabel: `1–${tier1Max} ${unitLabel}`,
+      minQuantity: 1,
+      maxQuantity: tier1Max,
+      pricePerUnit: regularPrice,
+    },
+    {
+      rangeLabel: `${tier2Min}–${tier2Max} ${unitLabel}`,
+      minQuantity: tier2Min,
+      maxQuantity: tier2Max,
+      pricePerUnit: roundRupees(sellingPrice),
+    },
+    {
+      rangeLabel: `${tier3Min}–${tier3Max} ${unitLabel}`,
+      minQuantity: tier3Min,
+      maxQuantity: tier3Max,
+      pricePerUnit: roundRupees(sellingPrice * 0.9),
+    },
+    {
+      rangeLabel: `${targetQuantity}+ ${unitLabel}`,
+      minQuantity: targetQuantity,
+      pricePerUnit: roundRupees(sellingPrice * 0.8),
+    },
+  ];
+}
+
+export function validateCustomGroupTiers(
+  rawTiers: TierDefinitionInput[]
+): TierDefinitionInput[] {
+  if (rawTiers.length === 0) {
+    throw new BadRequestError('At least one discount tier is required');
+  }
+
+  for (const tier of rawTiers) {
+    if (!Number.isInteger(tier.minQuantity) || tier.minQuantity < 1) {
+      throw new BadRequestError('Tier minimum quantity must be a positive integer');
+    }
+    if (
+      tier.maxQuantity !== undefined &&
+      (!Number.isInteger(tier.maxQuantity) || tier.maxQuantity < tier.minQuantity)
+    ) {
+      throw new BadRequestError(
+        `Tier "${tier.rangeLabel}" has maxQuantity smaller than minQuantity`
+      );
+    }
+  }
+
+  const sortedTiers = [...rawTiers].sort((first, second) => {
+    if (first.minQuantity !== second.minQuantity) {
+      return first.minQuantity - second.minQuantity;
+    }
+    return first.pricePerUnit - second.pricePerUnit;
+  });
+
+  for (let index = 0; index < sortedTiers.length - 1; index += 1) {
+    const current = sortedTiers[index];
+    const next = sortedTiers[index + 1];
+
+    if (current.minQuantity === next.minQuantity) {
+      throw new BadRequestError(
+        `Duplicate tier minimum quantity (${current.minQuantity}) is not allowed`
+      );
+    }
+    if (current.maxQuantity === undefined || next.minQuantity <= current.maxQuantity) {
+      throw new BadRequestError(
+        `Discount tiers overlap between "${current.rangeLabel}" and "${next.rangeLabel}"`
+      );
+    }
+  }
+
+  return sortedTiers;
 }
 
 async function reserveInventoryForGroup(params: {
@@ -143,6 +281,7 @@ export const groupsService = {
       productId: String(campaign.productId),
       productTitle: product ? `${product.name} (${product.packSizeLabel})` : campaign.title,
       shopId: String(campaign.shopId),
+      buildingId: campaign.buildingId ? String(campaign.buildingId) : undefined,
       shopName: shop?.name ?? 'Local Kirana',
       distanceKm: 0.4,
       shopRating: shop?.rating ?? 4.8,
@@ -235,6 +374,7 @@ export const groupsService = {
     shortfallPolicy?: ShortfallPolicy;
     tiers?: TierDefinitionInput[];
     flatLabel?: string;
+    creatorBuildingId?: string;
   }) {
     const product = await ProductModel.findById(params.productId).lean();
     if (!product || !product.isActive) {
@@ -261,32 +401,13 @@ export const groupsService = {
 
     const resolvedTiers: TierDefinitionInput[] =
       params.tiers && params.tiers.length > 0
-        ? params.tiers
-        : [
-            {
-              rangeLabel: `1–${Math.max(9, Math.floor(params.targetQuantity * 0.19))} ${product.unitLabel}`,
-              minQuantity: 1,
-              maxQuantity: Math.max(9, Math.floor(params.targetQuantity * 0.19)),
-              pricePerUnit: product.mrp,
-            },
-            {
-              rangeLabel: `${Math.floor(params.targetQuantity * 0.2)}–${Math.floor(params.targetQuantity * 0.49)} ${product.unitLabel}`,
-              minQuantity: Math.max(10, Math.floor(params.targetQuantity * 0.2)),
-              maxQuantity: Math.floor(params.targetQuantity * 0.49),
-              pricePerUnit: roundRupees(product.sellingPrice),
-            },
-            {
-              rangeLabel: `${Math.floor(params.targetQuantity * 0.5)}–${params.targetQuantity - 1} ${product.unitLabel}`,
-              minQuantity: Math.max(20, Math.floor(params.targetQuantity * 0.5)),
-              maxQuantity: params.targetQuantity - 1,
-              pricePerUnit: roundRupees(product.sellingPrice * 0.9),
-            },
-            {
-              rangeLabel: `${params.targetQuantity}+ ${product.unitLabel}`,
-              minQuantity: params.targetQuantity,
-              pricePerUnit: roundRupees(product.sellingPrice * 0.8),
-            },
-          ];
+        ? validateCustomGroupTiers(params.tiers)
+        : buildDefaultGroupDiscountTiers({
+            targetQuantity: params.targetQuantity,
+            unitLabel: product.unitLabel,
+            regularPrice: product.mrp,
+            sellingPrice: product.sellingPrice,
+          });
 
     const startingPrice = resolveTierPriceForQuantity(
       resolvedTiers,
@@ -301,9 +422,22 @@ export const groupsService = {
       throw new BadRequestError('Campaign deadline must be in the future');
     }
 
-    const campaignCode = `#GRP-${Math.floor(4100 + Math.random() * 5800)}`;
+    const campaignCode = await generateUniqueCampaignCode();
     const inviteToken = `grp-${crypto.randomBytes(6).toString('hex')}`;
     const creatorName = creatorProfile?.fullName ?? 'Apna Bazaar Buyer';
+
+    let resolvedBuildingId: string | undefined;
+    let resolvedBuildingName = params.buildingName;
+    if (params.creatorBuildingId) {
+      const assignedBuilding = await BuildingModel.findById(params.creatorBuildingId).lean();
+      if (!assignedBuilding) throw new NotFoundError('Assigned building not found');
+      resolvedBuildingId = String(assignedBuilding._id);
+      resolvedBuildingName = assignedBuilding.societyFullName || assignedBuilding.name;
+    } else {
+      resolvedBuildingId = await resolveBuildingIdForCampaign({
+        buildingName: params.buildingName,
+      });
+    }
 
     const campaign = await GroupCampaignModel.create({
       campaignCode,
@@ -311,7 +445,8 @@ export const groupsService = {
       title: `${product.name} (${product.packSizeLabel})`,
       productId: product._id,
       shopId: shop._id,
-      buildingName: params.buildingName,
+      ...(resolvedBuildingId ? { buildingId: resolvedBuildingId } : {}),
+      buildingName: resolvedBuildingName,
       creatorUserId: params.creatorUserId,
       creatorName,
       creatorInitials: extractInitials(creatorName),
@@ -560,7 +695,11 @@ export const groupsService = {
     return updated;
   },
 
-  async completeCampaign(campaignId: string, actorUserId: string) {
+  async completeCampaign(
+    campaignId: string,
+    actorUserId: string,
+    options?: { enforceVendorOwnership?: boolean }
+  ) {
     const campaign = await GroupCampaignModel.findById(campaignId);
     if (!campaign) throw new NotFoundError('Group campaign not found');
 
@@ -577,6 +716,13 @@ export const groupsService = {
       GroupParticipantModel.find({ campaignId: campaign._id }).lean(),
     ]);
     if (!product || !shop) throw new NotFoundError('Campaign product or shop missing');
+
+    if (options?.enforceVendorOwnership) {
+      const owningVendor = await VendorModel.findById(shop.vendorId).lean();
+      if (!owningVendor || String(owningVendor.userId) !== actorUserId) {
+        throw new ForbiddenError('Only the vendor shop that owns this campaign can complete it');
+      }
+    }
 
     const targetAchieved = campaign.currentQuantity >= campaign.targetQuantity;
     if (!targetAchieved && campaign.shortfallPolicy === 'CANCEL_AND_REFUND') {
@@ -639,7 +785,7 @@ export const groupsService = {
       ).CustomerModel.findOne({ userId: participant.userId }).lean();
       if (!customerDoc) continue;
 
-      const orderNumber = `#AB-${Math.floor(8600 + Math.random() * 1300)}`;
+      const orderNumber = await generateUniqueGroupOrderNumber();
       const order = await OrderModel.create({
         orderNumber,
         customerId: customerDoc._id,
@@ -804,34 +950,95 @@ export const groupsService = {
     }
   },
 
-  async placeConsolidatedGroupOrder(campaignId: string, adminUserId: string) {
+  async placeConsolidatedGroupOrder(
+    campaignId: string,
+    adminUserId: string,
+    actorContext?: { activeRole?: string; buildingId?: string }
+  ) {
     const campaign = await GroupCampaignModel.findById(campaignId);
     if (!campaign) throw new NotFoundError('Group campaign not found');
 
-    const participants = await GroupParticipantModel.find({
-      campaignId: campaign._id,
-    }).lean();
+    const resolvedBuildingId =
+      (campaign.buildingId ? String(campaign.buildingId) : undefined) ??
+      (await resolveBuildingIdForCampaign({ buildingName: campaign.buildingName }));
 
+    if (actorContext?.activeRole !== 'SUPER_ADMIN') {
+      if (
+        actorContext?.activeRole !== 'BUILDING_ADMIN' ||
+        !actorContext.buildingId ||
+        actorContext.buildingId !== resolvedBuildingId
+      ) {
+        throw new ForbiddenError(
+          'Only the building admin of this building can place its group order'
+        );
+      }
+    }
+
+    if (campaign.status === 'COMPLETED' || campaign.status === 'CANCELLED') {
+      throw new BadRequestError(`Campaign already ${campaign.status.toLowerCase()}`);
+    }
+
+    const [product, shop, tiers, participants] = await Promise.all([
+      ProductModel.findById(campaign.productId).lean(),
+      ShopModel.findById(campaign.shopId).lean(),
+      GroupDiscountTierModel.find({ campaignId: campaign._id }).lean(),
+      GroupParticipantModel.find({ campaignId: campaign._id }).lean(),
+    ]);
+
+    if (!product || !shop) throw new NotFoundError('Campaign product or shop missing');
     if (participants.length === 0) {
       throw new BadRequestError('Cannot place a group order without participating residents');
     }
 
-    const result = await this.completeCampaign(campaignId, adminUserId);
-    const generatedOrderIds = 'generatedOrderIds' in result ? result.generatedOrderIds : [];
+    const targetAchieved = campaign.currentQuantity >= campaign.targetQuantity;
+    const finalUnitPrice = targetAchieved
+      ? resolveTierPriceForQuantity(
+          tiers,
+          campaign.currentQuantity,
+          campaign.regularPrice
+        )
+      : campaign.currentPrice;
 
-    emitSocketEvent(`building:${String(campaign.buildingId)}`, 'group_deal:order_placed', {
+    const bulkOrder = await bulkOrdersService.createFromCampaign({
       campaignId: String(campaign._id),
+      buildingId: resolvedBuildingId,
       buildingName: campaign.buildingName,
-      totalQuantity: campaign.currentQuantity,
-      orderCount: generatedOrderIds.length,
+      campaignCode: campaign.campaignCode,
+      productId: String(campaign.productId),
+      productName: product.name,
+      packLabel: product.packSizeLabel,
+      quantity: campaign.currentQuantity,
+      unitPrice: finalUnitPrice,
+      createdByUserId: adminUserId,
+      participants: participants.map((participant) => ({
+        userId: String(participant.userId),
+        name: participant.participantName,
+        flatLabel: participant.flatLabel,
+        quantity: participant.quantity,
+      })),
     });
+
+    campaign.status = 'COMPLETED';
+    campaign.currentPrice = finalUnitPrice;
+    campaign.completedAt = new Date();
+    await campaign.save();
+
+    if (resolvedBuildingId) {
+      emitSocketEvent(`building:${resolvedBuildingId}`, 'group_deal:order_placed', {
+        campaignId: String(campaign._id),
+        buildingName: campaign.buildingName,
+        totalQuantity: campaign.currentQuantity,
+        bulkOrderId: bulkOrder.id,
+      });
+    }
 
     return {
       success: true,
       campaignId: String(campaign._id),
       totalQuantity: campaign.currentQuantity,
       totalParticipants: participants.length,
-      generatedOrderIds,
+      bulkOrderId: bulkOrder.id,
+      bulkOrderNumber: bulkOrder.bulkOrderNumber,
     };
   },
 };

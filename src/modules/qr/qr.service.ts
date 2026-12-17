@@ -341,7 +341,7 @@ export const qrService = {
       });
 
       await ShopOrderModel.updateMany(
-        { orderId: assignment.orderId },
+        { orderId: assignment.orderId, status: { $nin: ['CANCELLED', 'REFUNDED', 'FAILED'] } },
         { $set: { status: 'PICKED_UP' } }
       );
       await OrderModel.findByIdAndUpdate(assignment.orderId, {
@@ -388,6 +388,7 @@ export const qrService = {
       }
       const shopOrdersPicked = await ShopOrderModel.find({
         orderId: assignment.orderId,
+        status: { $nin: ['CANCELLED', 'REFUNDED', 'FAILED'] },
       })
         .select('shopId')
         .lean();

@@ -52,6 +52,14 @@ interface CheckoutLineInput {
   groupCampaignId?: string;
 }
 
+async function generateUniqueOrderNumber(): Promise<string> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const candidate = `#AB-${Math.floor(100000 + Math.random() * 900000)}`;
+    if (!(await OrderModel.exists({ orderNumber: candidate }))) return candidate;
+  }
+  return `#AB-${Date.now()}`;
+}
+
 export const ordersService = {
   async listCustomerOrders(customerId: string) {
     const orders = await OrderModel.find({ customerId })
@@ -337,7 +345,7 @@ export const ordersService = {
     const payableTotal = roundRupees(
       Math.max(0, discountedSubtotal - couponDiscountAmount + deliveryFee)
     );
-    const orderNumber = `#AB-${Math.floor(8500 + Math.random() * 1499)}`;
+    const orderNumber = await generateUniqueOrderNumber();
     const isCod = params.paymentMethod === 'COD';
 
     const order = await OrderModel.create({
@@ -489,7 +497,13 @@ export const ordersService = {
 
     const previousStatus = order.overallStatus;
     if (previousStatus === 'CONFIRMED') {
-      return order.toObject();
+      // COD orders are created already CONFIRMED but still need first-time provisioning
+      const alreadyProvisioned = await VendorSettlementModel.exists({
+        orderId: order._id,
+      });
+      if (alreadyProvisioned) {
+        return order.toObject();
+      }
     }
 
     order.overallStatus = 'CONFIRMED';
@@ -607,13 +621,17 @@ export const ordersService = {
   async provisionDeliveryAssignmentForOrder(orderId: string) {
     const order = await OrderModel.findById(orderId).lean();
     if (!order) return null;
+    if (['CANCELLED', 'REFUNDED', 'FAILED'].includes(order.overallStatus)) return null;
 
     const existingAssignment = await DeliveryAssignmentModel.findOne({
       orderId: order._id,
     }).lean();
     if (existingAssignment) return existingAssignment;
 
-    const shopOrders = await ShopOrderModel.find({ orderId: order._id }).lean();
+    const shopOrders = await ShopOrderModel.find({
+      orderId: order._id,
+      status: { $nin: ['CANCELLED', 'REFUNDED', 'FAILED', 'PENDING_PAYMENT'] },
+    }).lean();
     if (shopOrders.length === 0) return null;
 
     const shops = await ShopModel.find({

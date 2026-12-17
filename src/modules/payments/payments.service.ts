@@ -12,20 +12,35 @@ import {
   OrderModel,
   PaymentModel,
   RefundModel,
+  ShopModel,
   ShopOrderModel,
   UserModel,
   UserProfileModel,
+  VendorModel,
+  VendorSettlementModel,
   WebhookEventModel,
 } from '@/models';
 import { notificationsService } from '@/modules/notifications/notifications.service';
 import { ordersService } from '@/modules/orders/orders.service';
-import { toPaise } from '@/utils/money';
+import { roundRupees, toPaise } from '@/utils/money';
 import {
   BadRequestError,
   ForbiddenError,
   NotFoundError,
   UnauthorizedError,
 } from '@/utils/errors';
+
+function deductVendorAvailableBalance(
+  vendor: { availableBalance: number; balanceDue?: number },
+  netReversal: number
+) {
+  const fromAvailable = Math.min(Math.max(0, vendor.availableBalance), netReversal);
+  vendor.availableBalance = roundRupees(Math.max(0, vendor.availableBalance - fromAvailable));
+  const shortfall = roundRupees(netReversal - fromAvailable);
+  if (shortfall > 0) {
+    vendor.balanceDue = roundRupees((vendor.balanceDue ?? 0) + shortfall);
+  }
+}
 
 export const paymentsService = {
   async verifyRazorpaySignatureAndCapture(params: {
@@ -233,10 +248,39 @@ export const paymentsService = {
       throw new BadRequestError('No captured payment found to refund for this order');
     }
 
-    const requestedAmount = params.amount ?? order.payableTotal;
-    if (requestedAmount <= 0 || requestedAmount > payment.amount) {
+    const existingRefunds = await RefundModel.find({
+      paymentId: payment._id,
+      status: { $in: ['REQUESTED', 'APPROVED', 'PROCESSED'] },
+    }).lean();
+    const committedAmount = existingRefunds.reduce(
+      (sum, entry) => roundRupees(sum + entry.amount),
+      0
+    );
+    const remainingRefundable = roundRupees(payment.amount - committedAmount);
+    const requestedAmount = params.amount ?? remainingRefundable;
+    if (requestedAmount <= 0 || requestedAmount > remainingRefundable) {
       throw new BadRequestError('Invalid refund amount requested');
     }
+
+    const shopOrders = await ShopOrderModel.find({ orderId: order._id }).lean();
+    const otherPendingRefund = await RefundModel.findOne({
+      orderId: order._id,
+      status: 'REQUESTED',
+    })
+      .sort({ createdAt: -1 })
+      .lean();
+    const previousOrderStatus =
+      otherPendingRefund?.previousOrderStatus ??
+      (order.overallStatus !== 'REFUND_PENDING' ? order.overallStatus : undefined);
+    const previousShopOrderStatuses =
+      otherPendingRefund?.previousShopOrderStatuses?.length
+        ? otherPendingRefund.previousShopOrderStatuses
+        : shopOrders
+            .filter((shopOrder) => shopOrder.status !== 'REFUND_PENDING')
+            .map((shopOrder) => ({
+              shopOrderId: shopOrder._id,
+              status: shopOrder.status,
+            }));
 
     const refund = await RefundModel.create({
       orderId: order._id,
@@ -245,6 +289,8 @@ export const paymentsService = {
       amount: requestedAmount,
       reason: params.reason,
       status: 'REQUESTED',
+      previousOrderStatus,
+      previousShopOrderStatuses,
     });
 
     order.overallStatus = 'REFUND_PENDING';
@@ -272,44 +318,240 @@ export const paymentsService = {
       refund.status = 'REJECTED';
       refund.reviewedById = params.adminUserId as never;
       await refund.save();
+      await this.restoreStatusesAfterClosedRefund(refund);
       return refund.toObject();
     }
 
     const payment = await PaymentModel.findById(refund.paymentId);
-    if (!payment || !payment.razorpayPaymentId) {
-      refund.status = 'PROCESSED';
-      refund.reviewedById = params.adminUserId as never;
-      refund.processedAt = new Date();
-      await refund.save();
-    } else {
+    if (!payment) {
+      throw new NotFoundError('Payment record not found for refund');
+    }
+
+    const isOnlineGatewayPayment =
+      payment.provider !== 'COD' && Boolean(payment.razorpayPaymentId);
+
+    if (isOnlineGatewayPayment && payment.razorpayPaymentId) {
       const gatewayRefund = await issueRazorpayRefund({
         razorpayPaymentId: payment.razorpayPaymentId,
         amountRupees: refund.amount,
         notes: { refundId: String(refund._id) },
       });
       refund.razorpayRefundId = gatewayRefund.refundId;
-      refund.status = 'PROCESSED';
-      refund.reviewedById = params.adminUserId as never;
-      refund.processedAt = new Date();
-      await refund.save();
-
-      payment.status =
-        refund.amount >= payment.amount ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
-      await payment.save();
     }
 
-    await OrderModel.findByIdAndUpdate(refund.orderId, {
-      $set: {
-        paymentStatus: 'REFUNDED',
-        overallStatus: 'REFUNDED',
-      },
-    });
-    await ShopOrderModel.updateMany(
-      { orderId: refund.orderId },
-      { $set: { status: 'REFUNDED' } }
+    refund.status = 'PROCESSED';
+    refund.reviewedById = params.adminUserId as never;
+    refund.processedAt = new Date();
+    await refund.save();
+
+    const processedRefunds = await RefundModel.find({
+      paymentId: payment._id,
+      status: 'PROCESSED',
+    }).lean();
+    const totalRefundedAmount = processedRefunds.reduce(
+      (sum, entry) => roundRupees(sum + entry.amount),
+      0
     );
+    const isFullRefund = totalRefundedAmount >= payment.amount;
+    const nextPaymentStatus = isFullRefund ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
+
+    payment.status = nextPaymentStatus;
+    await payment.save();
+
+    const otherPendingRefund = await RefundModel.findOne({
+      orderId: refund.orderId,
+      status: 'REQUESTED',
+      _id: { $ne: refund._id },
+    }).lean();
+
+    const restoredOrderStatus =
+      refund.previousOrderStatus && refund.previousOrderStatus !== 'REFUND_PENDING'
+        ? refund.previousOrderStatus
+        : undefined;
+    const nextOrderStatus = isFullRefund
+      ? 'REFUNDED'
+      : otherPendingRefund
+        ? 'REFUND_PENDING'
+        : restoredOrderStatus ?? 'REFUNDED';
+
+    const order = await OrderModel.findByIdAndUpdate(
+      refund.orderId,
+      {
+        $set: {
+          paymentStatus: nextPaymentStatus,
+          overallStatus: nextOrderStatus,
+        },
+      },
+      { new: true }
+    ).lean();
+
+    const shopOrderFilter = refund.shopOrderId
+      ? { _id: refund.shopOrderId }
+      : { orderId: refund.orderId };
+    const affectedShopOrders = await ShopOrderModel.find(shopOrderFilter).lean();
+    if (isFullRefund || refund.shopOrderId) {
+      await ShopOrderModel.updateMany(shopOrderFilter, {
+        $set: { status: 'REFUNDED' },
+      });
+    } else if (!otherPendingRefund) {
+      const previousStatusMap = new Map(
+        (refund.previousShopOrderStatuses ?? []).map((entry) => [
+          String(entry.shopOrderId),
+          entry.status,
+        ])
+      );
+      for (const shopOrder of affectedShopOrders) {
+        const restoredStatus = previousStatusMap.get(String(shopOrder._id));
+        if (!restoredStatus || restoredStatus === 'REFUND_PENDING') continue;
+        await ShopOrderModel.updateOne(
+          { _id: shopOrder._id },
+          { $set: { status: restoredStatus } }
+        );
+      }
+    }
+
+    // Reconcile vendor balances and settlement ledger whether refund happens pre-delivery (PENDING) or post-delivery (SETTLED).
+    const orderTotal = order?.payableTotal ?? payment.amount;
+    const refundRatio =
+      orderTotal > 0 ? Math.min(1, roundRupees(refund.amount) / orderTotal) : 1;
+    const customer = await CustomerModel.findById(refund.customerId).lean();
+    const customerProfile = customer
+      ? await UserProfileModel.findOne({ userId: customer.userId }).lean()
+      : null;
+
+    for (const shopOrder of affectedShopOrders) {
+      const shop = await ShopModel.findById(shopOrder.shopId).lean();
+      if (!shop) continue;
+      const vendor = await VendorModel.findById(shop.vendorId);
+      if (!vendor) continue;
+
+      const grossReversal = isFullRefund
+        ? shopOrder.subtotal
+        : roundRupees(shopOrder.subtotal * refundRatio);
+      const netReversal = isFullRefund
+        ? shopOrder.netShopAmount
+        : roundRupees(shopOrder.netShopAmount * refundRatio);
+      const commissionReversal = isFullRefund
+        ? shopOrder.platformCommission
+        : roundRupees(shopOrder.platformCommission * refundRatio);
+
+      const pendingCredit = await VendorSettlementModel.findOne({
+        shopOrderId: shopOrder._id,
+        entryType: 'CREDIT',
+        status: 'PENDING',
+      }).lean();
+
+      if (pendingCredit) {
+        const pendingDeduction = Math.min(vendor.pendingSettlement, netReversal);
+        vendor.pendingSettlement = Math.max(
+          0,
+          roundRupees(vendor.pendingSettlement - pendingDeduction)
+        );
+        const remainingDeduction = roundRupees(netReversal - pendingDeduction);
+        if (remainingDeduction > 0) {
+          deductVendorAvailableBalance(vendor, remainingDeduction);
+        }
+        vendor.totalRevenue = Math.max(
+          0,
+          roundRupees(vendor.totalRevenue - grossReversal)
+        );
+        await vendor.save();
+
+        if (isFullRefund) {
+          await VendorSettlementModel.updateMany(
+            { shopOrderId: shopOrder._id, entryType: 'CREDIT', status: 'PENDING' },
+            {
+              $set: {
+                status: 'ON_HOLD',
+                subtitle: `Refunded • ${order?.orderNumber ?? ''}`.trim(),
+              },
+            }
+          );
+        } else {
+          await VendorSettlementModel.create({
+            vendorId: vendor._id,
+            shopId: shop._id,
+            orderId: order?._id ?? refund.orderId,
+            shopOrderId: shopOrder._id,
+            entryType: 'DEBIT',
+            title: `Refund ${order?.orderNumber ?? String(refund.orderId)} (${customerProfile?.fullName ?? 'Customer'})`,
+            subtitle: `${payment.provider === 'COD' ? 'COD' : 'Online'} partial refund • Fee ₹${commissionReversal}`,
+            grossAmount: -grossReversal,
+            platformFee: -commissionReversal,
+            netAmount: -netReversal,
+            bankAccountMasked: vendor.bankAccountMasked,
+            status: 'SETTLED',
+            settledAt: new Date(),
+          });
+        }
+        continue;
+      }
+
+      const settledCredit = await VendorSettlementModel.findOne({
+        shopOrderId: shopOrder._id,
+        entryType: 'CREDIT',
+        status: 'SETTLED',
+      }).lean();
+
+      if (settledCredit) {
+        deductVendorAvailableBalance(vendor, netReversal);
+        vendor.totalRevenue = Math.max(
+          0,
+          roundRupees(vendor.totalRevenue - grossReversal)
+        );
+        await vendor.save();
+
+        await VendorSettlementModel.create({
+          vendorId: vendor._id,
+          shopId: shop._id,
+          orderId: order?._id ?? refund.orderId,
+          shopOrderId: shopOrder._id,
+          entryType: 'DEBIT',
+          title: `Refund ${order?.orderNumber ?? String(refund.orderId)} (${customerProfile?.fullName ?? 'Customer'})`,
+          subtitle: `${payment.provider === 'COD' ? 'COD cash refund' : 'Online refund'} reversal • Fee ₹${commissionReversal}`,
+          grossAmount: -grossReversal,
+          platformFee: -commissionReversal,
+          netAmount: -netReversal,
+          bankAccountMasked: vendor.bankAccountMasked,
+          status: 'SETTLED',
+          settledAt: new Date(),
+        });
+      }
+    }
 
     return refund.toObject();
+  },
+
+  async restoreStatusesAfterClosedRefund(refund: {
+    _id: unknown;
+    orderId: unknown;
+    previousOrderStatus?: string;
+    previousShopOrderStatuses?: { shopOrderId: unknown; status: string }[];
+  }) {
+    const otherPendingRefund = await RefundModel.findOne({
+      orderId: refund.orderId,
+      status: 'REQUESTED',
+      _id: { $ne: refund._id },
+    }).lean();
+    if (otherPendingRefund) return;
+
+    const restoredOrderStatus =
+      refund.previousOrderStatus && refund.previousOrderStatus !== 'REFUND_PENDING'
+        ? refund.previousOrderStatus
+        : undefined;
+    if (restoredOrderStatus) {
+      await OrderModel.findByIdAndUpdate(refund.orderId, {
+        $set: { overallStatus: restoredOrderStatus },
+      });
+    }
+
+    for (const entry of refund.previousShopOrderStatuses ?? []) {
+      if (!entry.status || entry.status === 'REFUND_PENDING') continue;
+      await ShopOrderModel.updateOne(
+        { _id: entry.shopOrderId, orderId: refund.orderId },
+        { $set: { status: entry.status } }
+      );
+    }
   },
 
   async getOrderPaymentStatus(orderId: string, customerId: string) {

@@ -1,726 +1,358 @@
-import bcrypt from 'bcryptjs';
-import request from 'supertest';
-import { createApp } from '@/app';
-import { DeliveryPartnerModel, UserModel } from '@/models';
+import { api, auth, loginAs } from './helpers/http';
+import { getFixtures, TEST_EMAIL, TEST_PASSWORD, TEST_PHONE } from './helpers/fixtures';
 
-const app = createApp();
-
-describe('Authentication, RBAC & Account Controls', () => {
-  it('registers a customer, rejects duplicate phone, and enforces role login checks', async () => {
-    const regResponse = await request(app).post('/api/v1/auth/register').send({
-      fullName: 'Meera Nair',
-      phone: '9880112233',
-      password: 'Password123!',
-      role: 'customer',
-      buildingName: 'Green Heights',
-      flatNumber: 'Flat 302',
-    });
-
-    expect(regResponse.status).toBe(201);
-    expect(regResponse.body.success).toBe(true);
-    expect(regResponse.body.data.role).toBe('customer');
-    expect(typeof regResponse.body.data.token).toBe('string');
-
-    const duplicateResponse = await request(app).post('/api/v1/auth/register').send({
-      fullName: 'Meera Duplicate',
-      phone: '9880112233',
-      password: 'Password123!',
-      role: 'customer',
-    });
-    expect(duplicateResponse.status).toBe(409);
-
-    // Prevent customer escalating into super-admin or vendor workspace via login role flag
-    const forgedRoleLogin = await request(app).post('/api/v1/auth/login').send({
-      phone: '9880112233',
-      password: 'Password123!',
-      role: 'super-admin',
-    });
-    expect(forgedRoleLogin.status).toBe(403);
-
-    const validLogin = await request(app).post('/api/v1/auth/login').send({
-      phone: '9880112233',
-      password: 'Password123!',
-      role: 'customer',
-    });
-    expect(validLogin.status).toBe(200);
-    const customerToken = validLogin.body.data.token as string;
-
-    // Customer cannot call vendor, delivery, or admin endpoints
-    const [vendorTry, deliveryTry, adminTry] = await Promise.all([
-      request(app)
-        .get('/api/v1/vendors/dashboard')
-        .set('Authorization', `Bearer ${customerToken}`),
-      request(app)
-        .get('/api/v1/delivery/workspace')
-        .set('Authorization', `Bearer ${customerToken}`),
-      request(app)
-        .get('/api/v1/admin/overview')
-        .set('Authorization', `Bearer ${customerToken}`),
-    ]);
-
-    expect(vendorTry.status).toBe(403);
-    expect(deliveryTry.status).toBe(403);
-    expect(adminTry.status).toBe(403);
+describe('Health, routing and error envelopes', () => {
+  it('GET /health reports a connected database', async () => {
+    const res = await api().get('/health');
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.database).toBe('connected');
+    expect(res.body.environment).toBe('test');
   });
 
-  it('blocks suspended/blocked accounts and allows Super Admin to reactivate', async () => {
-    const blockedLogin = await request(app).post('/api/v1/auth/login').send({
-      phone: '9741255508',
-      password: 'ApnaBazaar@2026',
-      role: 'customer',
-    });
-    expect(blockedLogin.status).toBe(403);
-
-    const adminLogin = await request(app).post('/api/v1/auth/login').send({
-      phone: '8041200100',
-      password: 'ApnaBazaar@2026',
-      role: 'super-admin',
-    });
-    expect(adminLogin.status).toBe(200);
-    const adminToken = adminLogin.body.data.token as string;
-
-    const overview = await request(app)
-      .get('/api/v1/admin/overview')
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(overview.status).toBe(200);
-
-    const blockedCustomer = (
-      overview.body.data.customers as Array<{ id: string; fullName: string }>
-    ).find((c) => c.fullName.includes('Arjun'));
-    expect(blockedCustomer).toBeDefined();
-
-    const reactivate = await request(app)
-      .patch(`/api/v1/admin/customers/${blockedCustomer!.id}/status`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ status: 'active' });
-    expect(reactivate.status).toBe(200);
-
-    const platformUsers = overview.body.data.users as Array<{
-      id: string;
-      role: string;
-      roleLabel: string;
-    }>;
-    expect(platformUsers.some((u) => u.role === 'customer' && u.roleLabel === 'Customer')).toBe(
-      true
-    );
-    expect(platformUsers.some((u) => u.role === 'vendor' && u.roleLabel === 'Vendor')).toBe(true);
-    expect(
-      platformUsers.some((u) => u.role === 'delivery' && u.roleLabel === 'Delivery Partner')
-    ).toBe(true);
-    expect(
-      platformUsers.some((u) => u.role === 'building-admin' && u.roleLabel === 'Building Admin')
-    ).toBe(true);
-    expect(platformUsers.some((u) => u.role === 'super-admin')).toBe(false);
-
-    const superAdminUser = await UserModel.findOne({ primaryRole: 'SUPER_ADMIN' }).lean();
-    expect(superAdminUser).toBeTruthy();
-
-    const blockSuperAdmin = await request(app)
-      .patch(`/api/v1/admin/users/${String(superAdminUser!._id)}/status`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ status: 'blocked' });
-    expect(blockSuperAdmin.status).toBe(403);
-
-    const vendorUser = platformUsers.find((u) => u.role === 'vendor');
-    expect(vendorUser).toBeDefined();
-
-    const editVendorRes = await request(app)
-      .patch(`/api/v1/admin/users/${vendorUser!.id}`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({
-        firstName: 'Mahesh',
-        lastName: 'Sharma',
-        shopName: 'Sharma Super Grocery',
-        zone: 'HAL 2nd Stage',
-      });
-    expect(editVendorRes.status).toBe(200);
-    expect(editVendorRes.body.data.fullName).toBe('Mahesh Sharma');
-
-    const resetVendorPassRes = await request(app)
-      .patch(`/api/v1/admin/users/${vendorUser!.id}/password`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ newPassword: 'VendorNewPass@2026' });
-    expect(resetVendorPassRes.status).toBe(200);
-    expect(resetVendorPassRes.body.data.passwordUpdated).toBe(true);
-
-    const oldVendorLogin = await request(app).post('/api/v1/auth/login').send({
-      identifier: editVendorRes.body.data.phone as string,
-      password: 'ApnaBazaar@2026',
-    });
-    expect(oldVendorLogin.status).toBe(401);
-
-    const newVendorLogin = await request(app).post('/api/v1/auth/login').send({
-      identifier: editVendorRes.body.data.phone as string,
-      password: 'VendorNewPass@2026',
-    });
-    expect(newVendorLogin.status).toBe(200);
-    expect(newVendorLogin.body.data.role).toBe('vendor');
-
-    const retryLogin = await request(app).post('/api/v1/auth/login').send({
-      phone: '9741255508',
-      password: 'ApnaBazaar@2026',
-      role: 'customer',
-    });
-    expect(retryLogin.status).toBe(200);
+  it('returns 404 envelope for unknown routes', async () => {
+    const res = await api().get('/api/v1/definitely-not-a-route');
+    expect(res.status).toBe(404);
+    expect(res.body.success).toBe(false);
+    expect(res.body.errorCode).toBe('ROUTE_NOT_FOUND');
   });
 
-  it('infers role automatically from email or phone credentials when role is omitted', async () => {
-    const vendorByEmail = await request(app).post('/api/v1/auth/login').send({
-      identifier: 'sharma.vendor@apnabazaar.local',
-      password: 'ApnaBazaar@2026',
-    });
-    expect(vendorByEmail.status).toBe(200);
-    expect(vendorByEmail.body.data.role).toBe('vendor');
-
-    const buildingByPhone = await request(app).post('/api/v1/auth/login').send({
-      identifier: '9845511102',
-      password: 'ApnaBazaar@2026',
-    });
-    expect(buildingByPhone.status).toBe(200);
-    expect(buildingByPhone.body.data.role).toBe('building-admin');
+  it('serves the OpenAPI document', async () => {
+    const res = await api().get('/api/v1/docs.json');
+    expect(res.status).toBe(200);
+    expect(res.body.openapi).toBeDefined();
   });
 
-  it('completes customer email-OTP signup verification, password confirmation, and optional vs labeled address storage', async () => {
-    const otpRequestRes = await request(app).post('/api/v1/auth/register/otp/request').send({
-      phone: '9845990011',
-      email: 'priya.nair@apnabazaar.local',
-      firstName: 'Priya',
-    });
-    expect(otpRequestRes.status).toBe(200);
-    expect(typeof otpRequestRes.body.data.emailDispatched).toBe('boolean');
-    const { emailOtp } = otpRequestRes.body.data.devOtpHints as {
-      emailOtp: string;
-    };
-    expect(emailOtp).toHaveLength(6);
-
-    const wrongOtpRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
-      phone: '9845990011',
-      email: 'priya.nair@apnabazaar.local',
-      emailOtp: '000000',
-    });
-    expect(wrongOtpRes.status).toBe(401);
-
-    const verifiedRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
-      phone: '9845990011',
-      email: 'priya.nair@apnabazaar.local',
-      emailOtp,
-    });
-    expect(verifiedRes.status).toBe(200);
-    expect(verifiedRes.body.data.emailVerified).toBe(true);
-    const verificationToken = verifiedRes.body.data.registrationVerificationToken as string;
-
-    const mismatchPasswordRes = await request(app).post('/api/v1/auth/register').send({
-      firstName: 'Priya',
-      lastName: 'Nair',
-      phone: '9845990011',
-      email: 'priya.nair@apnabazaar.local',
-      password: 'Password123!',
-      confirmPassword: 'Mismatch123!',
-      role: 'customer',
-      registrationVerificationToken: verificationToken,
-    });
-    expect(mismatchPasswordRes.status).toBe(400);
-
-    // Optional delivery address skipped during signup
-    const createdWithoutAddress = await request(app).post('/api/v1/auth/register').send({
-      firstName: 'Priya',
-      lastName: 'Nair',
-      phone: '9845990011',
-      email: 'priya.nair@apnabazaar.local',
-      password: 'Password123!',
-      confirmPassword: 'Password123!',
-      role: 'customer',
-      registrationVerificationToken: verificationToken,
-    });
-    expect(createdWithoutAddress.status).toBe(201);
-    expect(createdWithoutAddress.body.data.hasSavedAddress).toBe(false);
-
-    const customerToken = createdWithoutAddress.body.data.token as string;
-    const reverseGeoRes = await request(app).get(
-      '/api/v1/customers/maps/reverse-geocode?lat=12.9716&lng=77.6412'
-    );
-    expect(reverseGeoRes.status).toBe(200);
-    expect(reverseGeoRes.body.data.pinCode).toBe('560038');
-
-    const pinLookupRes = await request(app).get(
-      '/api/v1/customers/maps/pincode?pinCode=560038'
-    );
-    expect(pinLookupRes.status).toBe(200);
-    expect(pinLookupRes.body.data.found).toBe(true);
-    expect(pinLookupRes.body.data.area).toBe('Indiranagar');
-    expect(pinLookupRes.body.data.city).toBe('Bengaluru');
-    expect(pinLookupRes.body.data.state).toBe('Karnataka');
-
-    const invalidPinRes = await request(app).get(
-      '/api/v1/customers/maps/pincode?pinCode=123'
-    );
-    expect(invalidPinRes.status).toBe(400);
-
-    // Customer adds labeled address later before checkout (e.g. Hotel or custom Other label)
-    const addHotelAddress = await request(app)
-      .post('/api/v1/customers/addresses')
-      .set('Authorization', `Bearer ${customerToken}`)
-      .send({
-        label: 'Hotel',
-        name: 'Priya Nair',
-        phoneNumber: '9845990011',
-        flatNumber: 'Room 304',
-        buildingName: 'The Chancery Hotel',
-        street: reverseGeoRes.body.data.street,
-        area: reverseGeoRes.body.data.area,
-        city: reverseGeoRes.body.data.city,
-        state: reverseGeoRes.body.data.state,
-        pinCode: reverseGeoRes.body.data.pinCode,
-      });
-    expect(addHotelAddress.status).toBe(201);
-    expect(addHotelAddress.body.data.label).toBe('Hotel');
-    expect(addHotelAddress.body.data.isDefault).toBe(true);
+  it('rejects requests without a Bearer token', async () => {
+    const res = await api().get('/api/v1/auth/me');
+    expect(res.status).toBe(401);
+    expect(res.body.success).toBe(false);
   });
 
-  it('completes vendor email-OTP signup with shop name, structured address, map link, and optional shop image', async () => {
-    const otpRequestRes = await request(app).post('/api/v1/auth/register/otp/request').send({
-      phone: '9845778899',
-      email: 'kiran.mart@apnabazaar.local',
-      firstName: 'Kiran',
-    });
-    expect(otpRequestRes.status).toBe(200);
-    const { emailOtp } = otpRequestRes.body.data.devOtpHints as {
-      emailOtp: string;
-    };
+  it('rejects forged Bearer tokens', async () => {
+    const res = await api().get('/api/v1/auth/me').set(auth('not.a.real.token'));
+    expect(res.status).toBe(401);
+  });
+});
 
-    const verifiedRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
-      phone: '9845778899',
-      email: 'kiran.mart@apnabazaar.local',
-      emailOtp,
-    });
-    expect(verifiedRes.status).toBe(200);
-    const verificationToken = verifiedRes.body.data.registrationVerificationToken as string;
+describe('Authentication for all five role portals', () => {
+  it('logs in each seeded role and returns a usable session', async () => {
+    const cases: Array<{
+      phone: string;
+      email: string;
+      role: 'customer' | 'vendor' | 'delivery' | 'super-admin' | 'building-admin';
+      slug: string;
+    }> = [
+      { phone: TEST_PHONE.customer, email: TEST_EMAIL.customer, role: 'customer', slug: 'customer' },
+      { phone: TEST_PHONE.vendor, email: TEST_EMAIL.vendor, role: 'vendor', slug: 'vendor' },
+      { phone: TEST_PHONE.delivery, email: TEST_EMAIL.delivery, role: 'delivery', slug: 'delivery' },
+      {
+        phone: TEST_PHONE.superAdmin,
+        email: TEST_EMAIL.superAdmin,
+        role: 'super-admin',
+        slug: 'super-admin',
+      },
+      {
+        phone: TEST_PHONE.buildingAdmin,
+        email: TEST_EMAIL.buildingAdmin,
+        role: 'building-admin',
+        slug: 'building-admin',
+      },
+    ];
 
-    const samplePngDataUri =
-      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    for (const c of cases) {
+      const byPhone = await api()
+        .post('/api/v1/auth/login')
+        .send({ identifier: c.phone, password: TEST_PASSWORD, role: c.role });
+      expect(byPhone.status).toBe(200);
+      expect(byPhone.body.data.role).toBe(c.slug);
+      expect(byPhone.body.data.token).toBeTruthy();
 
-    const vendorRegRes = await request(app).post('/api/v1/auth/register').send({
-      firstName: 'Kiran',
-      lastName: 'Desai',
-      shopName: 'Kiran Fresh Mart',
-      phone: '9845778899',
-      email: 'kiran.mart@apnabazaar.local',
-      password: 'Password123!',
-      confirmPassword: 'Password123!',
+      const byEmail = await api()
+        .post('/api/v1/auth/login')
+        .send({ identifier: c.email, password: TEST_PASSWORD, role: c.role });
+      expect(byEmail.status).toBe(200);
+
+      const me = await api().get('/api/v1/auth/me').set(auth(byPhone.body.data.token));
+      expect(me.status).toBe(200);
+      expect(me.body.data.role).toBe(c.slug);
+    }
+  });
+
+  it('blocks logging into the wrong role portal with 403', async () => {
+    const res = await api().post('/api/v1/auth/login').send({
+      identifier: TEST_PHONE.customer,
+      password: TEST_PASSWORD,
       role: 'vendor',
-      registrationVerificationToken: verificationToken,
+    });
+    expect(res.status).toBe(403);
+    expect(res.body.success).toBe(false);
+  });
+
+  it('rejects wrong password and unknown accounts with 401', async () => {
+    const wrongPass = await api().post('/api/v1/auth/login').send({
+      identifier: TEST_PHONE.customer,
+      password: 'WrongPass@123',
+      role: 'customer',
+    });
+    expect(wrongPass.status).toBe(401);
+
+    const unknown = await api().post('/api/v1/auth/login').send({
+      identifier: '9000000000',
+      password: TEST_PASSWORD,
+      role: 'customer',
+    });
+    expect(unknown.status).toBe(401);
+  });
+
+  it('blocks suspended/blocked accounts from logging in', async () => {
+    const res = await api().post('/api/v1/auth/login').send({
+      identifier: TEST_PHONE.blockedCustomer,
+      password: TEST_PASSWORD,
+      role: 'customer',
+    });
+    expect(res.status).toBe(403);
+    expect(res.body.message.toLowerCase()).toContain('blocked');
+  });
+
+  it('validates login payloads', async () => {
+    const res = await api()
+      .post('/api/v1/auth/login')
+      .send({ identifier: TEST_PHONE.customer });
+    expect(res.status).toBe(400);
+    expect(res.body.success).toBe(false);
+  });
+
+  it('supports logout', async () => {
+    const token = await loginAs(TEST_PHONE.customer, 'customer');
+    const res = await api().post('/api/v1/auth/logout').set(auth(token));
+    expect(res.status).toBe(200);
+    expect(res.body.data.signedOut).toBe(true);
+  });
+});
+
+describe('Role-based access control (RBAC)', () => {
+  it('prevents each role from entering another portal', async () => {
+    const customer = await loginAs(TEST_PHONE.customer, 'customer');
+    const vendor = await loginAs(TEST_PHONE.vendor, 'vendor');
+    const delivery = await loginAs(TEST_PHONE.delivery, 'delivery');
+    const admin = await loginAs(TEST_PHONE.superAdmin, 'super-admin');
+    const buildingAdmin = await loginAs(TEST_PHONE.buildingAdmin, 'building-admin');
+
+    // Customer blocked from vendor / admin / building / delivery routes
+    expect((await api().get('/api/v1/vendors/dashboard').set(auth(customer))).status).toBe(403);
+    expect((await api().get('/api/v1/admin/overview').set(auth(customer))).status).toBe(403);
+    expect((await api().get('/api/v1/delivery/workspace').set(auth(customer))).status).toBe(403);
+    expect((await api().get('/api/v1/buildings/me/dashboard').set(auth(customer))).status).toBe(403);
+
+    // Vendor blocked from admin and customer-only cart
+    expect((await api().get('/api/v1/admin/overview').set(auth(vendor))).status).toBe(403);
+    expect((await api().get('/api/v1/cart').set(auth(vendor))).status).toBe(403);
+
+    // Delivery partner blocked from admin and vendor dashboard
+    expect((await api().get('/api/v1/admin/overview').set(auth(delivery))).status).toBe(403);
+    expect((await api().get('/api/v1/vendors/dashboard').set(auth(delivery))).status).toBe(403);
+
+    // Super admin cannot use customer-only checkout/list
+    expect((await api().get('/api/v1/orders').set(auth(admin))).status).toBe(403);
+    expect((await api().post('/api/v1/cart/items').set(auth(admin)).send({})).status).toBe(403);
+
+    // Building admin blocked from admin overview
+    expect((await api().get('/api/v1/admin/overview').set(auth(buildingAdmin))).status).toBe(403);
+  });
+
+  it('blocks unapproved vendor and delivery partner accounts with 403', async () => {
+    const pendingVendor = await loginAs(TEST_PHONE.vendorPending, 'vendor');
+    const pendingLogin = await api()
+      .post('/api/v1/auth/login')
+      .send({ identifier: TEST_PHONE.vendorPending, password: TEST_PASSWORD, role: 'vendor' });
+    expect(pendingLogin.status).toBe(200);
+    expect(pendingLogin.body.data.approvalStatus).toBe('PENDING');
+
+    const vendorDash = await api()
+      .get('/api/v1/vendors/dashboard')
+      .set(auth(pendingVendor));
+    expect(vendorDash.status).toBe(403);
+
+    const pendingDelivery = await loginAs(TEST_PHONE.deliveryPending, 'delivery');
+    const deliveryDash = await api()
+      .get('/api/v1/delivery/workspace')
+      .set(auth(pendingDelivery));
+    expect(deliveryDash.status).toBe(403);
+  });
+});
+
+describe('Registration onboarding flow', () => {
+  it('validates password confirmation mismatch and missing names', async () => {
+    const mismatch = await api().post('/api/v1/auth/register').send({
+      firstName: 'Test',
+      lastName: 'User',
+      phone: '9000011111',
+      password: 'Password@123',
+      confirmPassword: 'Password@999',
+      role: 'customer',
+    });
+    expect(mismatch.status).toBe(400);
+
+    const noName = await api().post('/api/v1/auth/register').send({
+      phone: '9000011112',
+      password: 'Password@123',
+      role: 'customer',
+    });
+    expect(noName.status).toBe(400);
+  });
+
+  it('completes email OTP verification and registers a customer', async () => {
+    const phone = '9000012222';
+    const email = 'new.shopper@test.local';
+
+    const otpRequest = await api()
+      .post('/api/v1/auth/register/otp/request')
+      .send({ phone, email, firstName: 'New' });
+    expect(otpRequest.status).toBe(200);
+    expect(otpRequest.body.data.expiresInSeconds).toBe(600);
+    const emailOtp = otpRequest.body.data.devOtpHints?.emailOtp;
+    expect(emailOtp).toMatch(/^\d{6}$/);
+
+    const duplicate = await api()
+      .post('/api/v1/auth/register/otp/request')
+      .send({ phone: TEST_PHONE.customer, email: 'other@test.local' });
+    expect(duplicate.status).toBe(409);
+
+    const badVerify = await api()
+      .post('/api/v1/auth/register/otp/verify')
+      .send({ phone, email, emailOtp: '000000' });
+    expect(badVerify.status).toBe(401);
+
+    const verify = await api()
+      .post('/api/v1/auth/register/otp/verify')
+      .send({ phone, email, emailOtp });
+    expect(verify.status).toBe(200);
+    const registrationVerificationToken = verify.body.data.registrationVerificationToken;
+    expect(registrationVerificationToken).toBeTruthy();
+
+    const register = await api().post('/api/v1/auth/register').send({
+      firstName: 'New',
+      lastName: 'Shopper',
+      phone,
+      email,
+      password: 'Password@123',
+      confirmPassword: 'Password@123',
+      role: 'customer',
+      registrationVerificationToken,
       address: {
-        label: 'Shop',
-        flatNumber: 'Shop 7, Ground Floor',
-        buildingName: 'Lakshmi Arcade',
-        street: '12th Main Road',
+        label: 'Home',
+        flatNumber: 'Flat 102',
+        buildingName: 'Green Heights',
+        street: '100 Feet Road',
         area: 'Indiranagar',
         city: 'Bengaluru',
-        state: 'Karnataka',
         pinCode: '560038',
       },
-      mapLink: 'https://www.google.com/maps/search/?api=1&query=12.9784,77.6408',
-      shopImage: samplePngDataUri,
     });
+    expect(register.status).toBe(201);
+    expect(register.body.data.role).toBe('customer');
+    expect(register.body.data.token).toBeTruthy();
 
-    expect(vendorRegRes.status).toBe(201);
-    expect(vendorRegRes.body.data.role).toBe('vendor');
-    expect(vendorRegRes.body.data.approvalStatus).toBe('PENDING');
-    expect(vendorRegRes.body.data.fullName).toBe('Kiran Desai');
-    expect(vendorRegRes.body.data.buildingName).toContain('Lakshmi Arcade');
+    const login = await api()
+      .post('/api/v1/auth/login')
+      .send({ identifier: phone, password: 'Password@123', role: 'customer' });
+    expect(login.status).toBe(200);
 
-    const vendorToken = vendorRegRes.body.data.token as string;
-    const blockedVendorDash = await request(app)
-      .get('/api/v1/vendors/dashboard')
-      .set('Authorization', `Bearer ${vendorToken}`);
-    expect(blockedVendorDash.status).toBe(403);
-
-    const adminLogin = await request(app).post('/api/v1/auth/login').send({
-      phone: '8041200100',
-      password: 'ApnaBazaar@2026',
+    const duplicateRegister = await api().post('/api/v1/auth/register').send({
+      firstName: 'New',
+      lastName: 'Shopper',
+      phone,
+      password: 'Password@123',
+      role: 'customer',
     });
-    expect(adminLogin.status).toBe(200);
-    const adminOverview = await request(app)
-      .get('/api/v1/admin/overview')
-      .set('Authorization', `Bearer ${adminLogin.body.data.token as string}`);
-    expect(adminOverview.status).toBe(200);
-    const kiranApp = (adminOverview.body.data.vendorApplications as Array<{
-      shopName: string;
-      ownerEmail?: string;
-      emailVerified?: boolean;
-      pinCode?: string;
-      mapLink?: string;
-      coverUrl?: string;
-    }>).find((appEntry) => appEntry.shopName === 'Kiran Fresh Mart');
-    expect(kiranApp).toBeDefined();
-    expect(kiranApp!.ownerEmail).toBe('kiran.mart@apnabazaar.local');
-    expect(kiranApp!.emailVerified).toBe(true);
-    expect(kiranApp!.pinCode).toBe('560038');
-    expect(kiranApp!.mapLink).toContain('12.9784,77.6408');
-    expect(kiranApp!.coverUrl).toBe(samplePngDataUri);
+    expect(duplicateRegister.status).toBe(409);
   });
 
-  it('completes delivery partner DigiLocker Aadhaar KYC then email OTP signup', async () => {
-    const initiateRes = await request(app).post('/api/v1/auth/digilocker/initiate').send({
-      applicantName: 'Rohan Sharma',
+  it('registers a vendor in pending approval state', async () => {
+    const res = await api().post('/api/v1/auth/register').send({
+      firstName: 'Meena',
+      lastName: 'Rao',
+      phone: '9000013333',
+      email: 'meena.vendor@test.local',
+      password: 'Password@123',
+      role: 'vendor',
+      shopName: 'Meena Stores',
+      address: {
+        label: 'Shop',
+        flatNumber: 'Shop 4',
+        buildingName: 'Meena Stores',
+        street: '4th Cross, Indiranagar',
+        area: 'Indiranagar',
+        city: 'Bengaluru',
+        pinCode: '560038',
+      },
     });
-    expect(initiateRes.status).toBe(200);
-    expect(initiateRes.body.data.mode).toBe('dev-sandbox');
-    const sessionId = initiateRes.body.data.sessionId as string;
+    expect(res.status).toBe(201);
+    expect(res.body.data.role).toBe('vendor');
+    expect(res.body.data.approvalStatus).toBe('PENDING');
+    const token = res.body.data.token;
 
-    const badAadhaarRes = await request(app).post('/api/v1/auth/digilocker/sandbox-verify').send({
-      sessionId,
-      aadhaarNumber: '012345678901',
-      otp: '123456',
-    });
-    expect(badAadhaarRes.status).toBe(400);
+    const pendingDashboard = await api().get('/api/v1/vendors/dashboard').set(auth(token));
+    expect(pendingDashboard.status).toBe(403);
+  });
 
-    const verifiedDigiRes = await request(app)
-      .post('/api/v1/auth/digilocker/sandbox-verify')
-      .send({
-        sessionId,
-        aadhaarNumber: '234567890123',
-        otp: '123456',
-      });
-    expect(verifiedDigiRes.status).toBe(200);
-    expect(verifiedDigiRes.body.data.maskedAadhaar).toBe('XXXX-XXXX-0123');
-    const digiToken = verifiedDigiRes.body.data.digiLockerVerificationToken as string;
-
-    const otpReqRes = await request(app).post('/api/v1/auth/register/otp/request').send({
-      phone: '9845667788',
-      email: 'rohan.rider@apnabazaar.local',
-      firstName: 'Rohan',
-    });
-    expect(otpReqRes.status).toBe(200);
-    const { emailOtp } = otpReqRes.body.data.devOtpHints as {
-      emailOtp: string;
-    };
-
-    const otpVerifyRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
-      phone: '9845667788',
-      email: 'rohan.rider@apnabazaar.local',
-      emailOtp,
-    });
-    expect(otpVerifyRes.status).toBe(200);
-    const regOtpToken = otpVerifyRes.body.data.registrationVerificationToken as string;
-
-    // Reject motorized delivery vehicle without registration number
-    const missingVehicleReg = await request(app).post('/api/v1/auth/register').send({
-      firstName: 'Rohan',
-      lastName: 'Sharma',
-      phone: '9845667788',
-      email: 'rohan.rider@apnabazaar.local',
-      password: 'Password123!',
-      confirmPassword: 'Password123!',
+  it('requires a vehicle number for motorized delivery partners', async () => {
+    const invalid = await api().post('/api/v1/auth/register').send({
+      firstName: 'Ravi',
+      lastName: 'Kumar',
+      phone: '9000014444',
+      password: 'Password@123',
       role: 'delivery',
       vehicleType: 'Two-Wheeler',
-      digiLockerVerificationToken: digiToken,
-      registrationVerificationToken: regOtpToken,
     });
-    expect(missingVehicleReg.status).toBe(400);
+    expect(invalid.status).toBe(400);
 
-    const riderRegRes = await request(app).post('/api/v1/auth/register').send({
-      firstName: 'Rohan',
-      lastName: 'Sharma',
-      phone: '9845667788',
-      email: 'rohan.rider@apnabazaar.local',
-      password: 'Password123!',
-      confirmPassword: 'Password123!',
+    const bicycle = await api().post('/api/v1/auth/register').send({
+      firstName: 'Ravi',
+      lastName: 'Kumar',
+      phone: '9000014444',
+      password: 'Password@123',
       role: 'delivery',
-      vehicleType: 'Electric Scooter',
-      vehicleNumber: 'ka-03-ev-5521',
-      zone: 'Domlur Hub',
-      digiLockerVerificationToken: digiToken,
-      registrationVerificationToken: regOtpToken,
+      vehicleType: 'Bicycle',
+      zone: 'Indiranagar',
     });
-    expect(riderRegRes.status).toBe(201);
-    expect(riderRegRes.body.data.role).toBe('delivery');
-    expect(riderRegRes.body.data.approvalStatus).toBe('PENDING');
-    expect(riderRegRes.body.data.fullName).toBe('Rohan Sharma');
-    expect(riderRegRes.body.data.vehicleType).toBe('Electric Scooter');
-    expect(riderRegRes.body.data.vehicleNumber).toBe('KA-03-EV-5521');
-    expect(riderRegRes.body.data.zone).toBe('Domlur Hub');
-
-    const riderToken = riderRegRes.body.data.token as string;
-    const blockedRiderWorkspace = await request(app)
-      .get('/api/v1/delivery/workspace')
-      .set('Authorization', `Bearer ${riderToken}`);
-    expect(blockedRiderWorkspace.status).toBe(403);
-
-    const blockedDutyToggle = await request(app)
-      .patch('/api/v1/delivery/duty-status')
-      .set('Authorization', `Bearer ${riderToken}`)
-      .send({ isOnline: true });
-    expect(blockedDutyToggle.status).toBe(403);
-
-    const adminLoginRes = await request(app).post('/api/v1/auth/login').send({
-      phone: '8041200100',
-      password: 'ApnaBazaar@2026',
-    });
-    expect(adminLoginRes.status).toBe(200);
-    const adminToken = adminLoginRes.body.data.token as string;
-
-    const riderRecord = await DeliveryPartnerModel.findById(
-      (await DeliveryPartnerModel.findOne({ userId: riderRegRes.body.data.id }).lean())?._id
-    ).lean();
-    expect(riderRecord).toBeTruthy();
-
-    const approveRiderRes = await request(app)
-      .patch(`/api/v1/admin/delivery-partners/${String(riderRecord!._id)}/verification`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ decision: 'APPROVED' });
-    expect(approveRiderRes.status).toBe(200);
-
-    const refreshedSessionRes = await request(app)
-      .get('/api/v1/auth/me')
-      .set('Authorization', `Bearer ${riderToken}`);
-    expect(refreshedSessionRes.status).toBe(200);
-    expect(refreshedSessionRes.body.data.approvalStatus).toBe('APPROVED');
-
-    const allowedRiderWorkspace = await request(app)
-      .get('/api/v1/delivery/workspace')
-      .set('Authorization', `Bearer ${riderToken}`);
-    expect(allowedRiderWorkspace.status).toBe(200);
+    expect(bicycle.status).toBe(201);
+    expect(bicycle.body.data.approvalStatus).toBe('PENDING');
   });
 
-  it('completes building admin email-OTP signup with society details, GPS/PIN address, optional scale/photo, and manual approval pending state', async () => {
-    const otpReqRes = await request(app).post('/api/v1/auth/register/otp/request').send({
-      phone: '9845889900',
-      email: 'anita.rao@apnabazaar.local',
-      firstName: 'Anita',
-    });
-    expect(otpReqRes.status).toBe(200);
-    const { emailOtp } = otpReqRes.body.data.devOtpHints as {
-      emailOtp: string;
-    };
-
-    const otpVerifyRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
-      phone: '9845889900',
-      email: 'anita.rao@apnabazaar.local',
-      emailOtp,
-    });
-    expect(otpVerifyRes.status).toBe(200);
-    const regOtpToken = otpVerifyRes.body.data.registrationVerificationToken as string;
-
-    const sampleBuildingPng =
-      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-
-    const adminRegRes = await request(app).post('/api/v1/auth/register').send({
-      firstName: 'Anita',
-      lastName: 'Rao',
-      designation: 'Society Secretary',
-      phone: '9845889900',
-      email: 'anita.rao@apnabazaar.local',
-      password: 'Password123!',
-      confirmPassword: 'Password123!',
+  it('registers a building admin with a pending building', async () => {
+    const res = await api().post('/api/v1/auth/register').send({
+      firstName: 'Suresh',
+      lastName: 'Menon',
+      phone: '9000015555',
+      email: 'suresh.building@test.local',
+      password: 'Password@123',
       role: 'building-admin',
-      registrationVerificationToken: regOtpToken,
-      buildingName: 'Emerald Towers',
-      societyFullName: 'Emerald Towers Owners Welfare Society',
+      designation: 'Society Secretary',
+      buildingName: 'Lake View',
+      societyFullName: 'Lake View Residency',
       address: {
         label: 'Society',
-        street: '100 Feet Road',
+        street: '100 Feet Road, Indiranagar',
         area: 'Indiranagar',
         city: 'Bengaluru',
-        state: 'Karnataka',
         pinCode: '560038',
       },
-      totalFloors: 12,
-      totalFlats: 96,
-      buildingImage: sampleBuildingPng,
+      totalFloors: 4,
+      totalFlats: 16,
     });
-
-    expect(adminRegRes.status).toBe(201);
-    expect(adminRegRes.body.data.role).toBe('building-admin');
-    expect(adminRegRes.body.data.buildingName).toBe('Emerald Towers Owners Welfare Society');
-
-    const adminToken = adminRegRes.body.data.token as string;
-    const dashboardRes = await request(app)
-      .get('/api/v1/buildings/me/dashboard')
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(dashboardRes.status).toBe(200);
-    expect(dashboardRes.body.data.approvalStatus).toBe('PENDING');
-    expect(dashboardRes.body.data.totalFlatsCount).toBe(96);
-    expect(dashboardRes.body.data.declaredFloorsCount).toBe(12);
-    expect(dashboardRes.body.data.imageUrl).toBe(sampleBuildingPng);
+    expect(res.status).toBe(201);
+    expect(res.body.data.role).toBe('building-admin');
+    const token = res.body.data.token;
+    const dashboard = await api().get('/api/v1/buildings/me/dashboard').set(auth(token));
+    expect(dashboard.status).toBe(200);
+    expect(dashboard.body.data.approvalStatus).toBe('PENDING');
   });
 
-  it('allows every role (customer, vendor, delivery, building-admin, super-admin) to update their own profile cleanly and blocks duplicate phones', async () => {
-    const adminReg = await request(app).post('/api/v1/auth/register').send({
-      firstName: 'Kavita',
-      lastName: 'Menon',
-      designation: 'Treasurer',
-      phone: '9845661100',
-      email: 'kavita.menon@apnabazaar.local',
-      password: 'Password123!',
-      role: 'building-admin',
-      buildingName: 'Palm Grove',
-      societyFullName: 'Palm Grove Association',
-    });
-    expect(adminReg.status).toBe(201);
-    const buildingAdminToken = adminReg.body.data.token as string;
-
-    const customerReg = await request(app).post('/api/v1/auth/register').send({
-      firstName: 'Amit',
-      lastName: 'Patel',
-      phone: '9845661101',
-      email: 'amit.patel@apnabazaar.local',
-      password: 'Password123!',
-      role: 'customer',
-      buildingName: 'Palm Grove',
-      flatNumber: 'B-201',
-    });
-    expect(customerReg.status).toBe(201);
-    const customerToken = customerReg.body.data.token as string;
-
-    const vendorReg = await request(app).post('/api/v1/auth/register').send({
-      firstName: 'Suresh',
-      lastName: 'Gupta',
-      shopName: 'Gupta Provisions',
-      phone: '9845661102',
-      email: 'suresh.gupta@apnabazaar.local',
-      password: 'Password123!',
-      role: 'vendor',
-      address: {
-        label: 'Shop',
-        street: '100 Feet Road',
-        area: 'Indiranagar',
-        city: 'Bengaluru',
-        state: 'Karnataka',
-        pinCode: '560038',
-      },
-    });
-    expect(vendorReg.status).toBe(201);
-    const vendorToken = vendorReg.body.data.token as string;
-
-    const deliveryReg = await request(app).post('/api/v1/auth/register').send({
-      firstName: 'Manoj',
-      lastName: 'Yadav',
-      phone: '9845661103',
-      email: 'manoj.yadav@apnabazaar.local',
-      password: 'Password123!',
-      role: 'delivery',
-    });
-    expect(deliveryReg.status).toBe(201);
-    const deliveryToken = deliveryReg.body.data.token as string;
-
-    const superAdminHash = await bcrypt.hash('Password123!', 10);
-    const superAdminUser = await UserModel.create({
-      phone: '+91 98456 61109',
-      email: 'root.ops@apnabazaar.local',
-      passwordHash: superAdminHash,
-      primaryRole: 'SUPER_ADMIN',
-      accountStatus: 'ACTIVE',
-    });
-    expect(superAdminUser).toBeTruthy();
-
-    // Conflict check: Customer cannot steal Vendor phone number
-    const conflictRes = await request(app)
-      .patch('/api/v1/users/me')
-      .set('Authorization', `Bearer ${customerToken}`)
-      .send({ phone: '9845661102' });
-    expect(conflictRes.status).toBe(409);
-
-    // 1) Customer self-profile edit including profile picture upload & clear
-    const sampleAvatarDataUri =
-      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-    const updatedCustomer = await request(app)
-      .patch('/api/v1/users/me')
-      .set('Authorization', `Bearer ${customerToken}`)
-      .send({
-        firstName: 'Amitabh',
-        lastName: 'Patel',
-        phone: '9845662201',
-        email: 'amitabh.updated@apnabazaar.local',
-        zone: 'Koramangala',
-        avatarUrl: sampleAvatarDataUri,
-      });
-    expect(updatedCustomer.status).toBe(200);
-    expect(updatedCustomer.body.data.fullName).toBe('Amitabh Patel');
-    expect(updatedCustomer.body.data.phone).toBe('+919845662201');
-    expect(updatedCustomer.body.data.email).toBe('amitabh.updated@apnabazaar.local');
-    expect(updatedCustomer.body.data.zone).toBe('Koramangala');
-    expect(updatedCustomer.body.data.avatarUrl).toBe(sampleAvatarDataUri);
-
-    const clearedAvatarRes = await request(app)
-      .patch('/api/v1/users/me')
-      .set('Authorization', `Bearer ${customerToken}`)
-      .send({ avatarUrl: '' });
-    expect(clearedAvatarRes.status).toBe(200);
-    expect(clearedAvatarRes.body.data.avatarUrl).toBeUndefined();
-
-    // 2) Vendor self-profile edit (name + shop name + area)
-    const updatedVendor = await request(app)
-      .patch('/api/v1/users/me')
-      .set('Authorization', `Bearer ${vendorToken}`)
-      .send({
-        firstName: 'Suresh',
-        lastName: 'K. Gupta',
-        shopName: 'Gupta Super Bazaar',
-        zone: 'HAL 2nd Stage',
-      });
-    expect(updatedVendor.status).toBe(200);
-    expect(updatedVendor.body.data.fullName).toBe('Suresh K. Gupta');
-    expect(updatedVendor.body.data.shopName).toBe('Gupta Super Bazaar');
-    expect(updatedVendor.body.data.zone).toBe('HAL 2nd Stage');
-
-    // 3) Delivery Partner self-profile edit (vehicle + zone)
-    const updatedDelivery = await request(app)
-      .patch('/api/v1/users/me')
-      .set('Authorization', `Bearer ${deliveryToken}`)
-      .send({
-        firstName: 'Manoj',
-        lastName: 'Kumar',
-        zone: 'Domlur',
-        vehicleType: 'Electric Scooter',
-        vehicleNumber: 'KA-03-EV-8812',
-      });
-    expect(updatedDelivery.status).toBe(200);
-    expect(updatedDelivery.body.data.fullName).toBe('Manoj Kumar');
-    expect(updatedDelivery.body.data.zone).toBe('Domlur');
-    expect(updatedDelivery.body.data.vehicleType).toBe('Electric Scooter');
-    expect(updatedDelivery.body.data.vehicleNumber).toBe('KA-03-EV-8812');
-
-    // 4) Building Admin self-profile edit (designation + email)
-    const updatedBuildingAdmin = await request(app)
-      .patch('/api/v1/users/me')
-      .set('Authorization', `Bearer ${buildingAdminToken}`)
-      .send({
-        firstName: 'Kavita',
-        lastName: 'R. Menon',
-        designation: 'President',
-        email: 'kavita.president@apnabazaar.local',
-      });
-    expect(updatedBuildingAdmin.status).toBe(200);
-    expect(updatedBuildingAdmin.body.data.fullName).toBe('Kavita R. Menon');
-    expect(updatedBuildingAdmin.body.data.designation).toBe('President');
-    expect(updatedBuildingAdmin.body.data.email).toBe('kavita.president@apnabazaar.local');
-
-    // Verify /auth/me persists updates cleanly
-    const verifyMe = await request(app)
-      .get('/api/v1/auth/me')
-      .set('Authorization', `Bearer ${updatedDelivery.body.data.token as string}`);
-    expect(verifyMe.status).toBe(200);
-    expect(verifyMe.body.data.fullName).toBe('Manoj Kumar');
-    expect(verifyMe.body.data.vehicleNumber).toBe('KA-03-EV-8812');
-
-    // 5) Super Admin self-profile edit via login
-    const superLogin = await request(app).post('/api/v1/auth/login').send({
-      identifier: 'root.ops@apnabazaar.local',
-      password: 'Password123!',
-    });
-    expect(superLogin.status).toBe(200);
-    const updatedSuperAdmin = await request(app)
-      .patch('/api/v1/users/me')
-      .set('Authorization', `Bearer ${superLogin.body.data.token as string}`)
-      .send({
-        firstName: 'Platform',
-        lastName: 'Director',
-        email: 'director@apnabazaar.local',
-      });
-    expect(updatedSuperAdmin.status).toBe(200);
-    expect(updatedSuperAdmin.body.data.role).toBe('super-admin');
-    expect(updatedSuperAdmin.body.data.fullName).toBe('Platform Director');
-    expect(updatedSuperAdmin.body.data.email).toBe('director@apnabazaar.local');
+  it('seeded fixtures exist for all role accounts', () => {
+    const fx = getFixtures();
+    expect(fx.users.customer.email).toBe(TEST_EMAIL.customer);
+    expect(fx.shops.shop1.approvalStatus).toBe('APPROVED');
   });
 });

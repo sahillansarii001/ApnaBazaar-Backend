@@ -654,14 +654,20 @@ export const vendorsService = {
 
   async requestBalanceWithdrawal(vendorId: string) {
     const { vendor, shop } = await this.getOwnedShop(vendorId);
+    if ((vendor.balanceDue ?? 0) > 0) {
+      throw new BadRequestError(
+        'Outstanding refund balance must be cleared before withdrawal'
+      );
+    }
+
     const updatedVendor = await VendorModel.findOneAndUpdate(
-      { _id: vendor._id, availableBalance: { $gt: 0 } },
+      { _id: vendor._id, availableBalance: { $gt: 0 }, balanceDue: { $not: { $gt: 0 } } },
       { $set: { availableBalance: 0 } },
       { new: false }
     ).lean();
 
     if (!updatedVendor || updatedVendor.availableBalance <= 0) {
-      throw new ForbiddenError('No available settlement balance to withdraw');
+      throw new BadRequestError('No available settlement balance to withdraw');
     }
 
     const settlement = await VendorSettlementModel.create({

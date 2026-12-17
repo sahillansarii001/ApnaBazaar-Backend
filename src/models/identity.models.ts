@@ -178,6 +178,7 @@ export interface VendorDocument extends Document {
   bankAccountMasked: string;
   availableBalance: number;
   pendingSettlement: number;
+  balanceDue: number;
   totalRevenue: number;
   approvalStatus: ApprovalStatus;
   approvedAt?: Date;
@@ -202,6 +203,7 @@ const vendorSchema = new Schema<VendorDocument>(
     bankAccountMasked: { type: String, default: 'HDFC ••4821' },
     availableBalance: { type: Number, default: 0 },
     pendingSettlement: { type: Number, default: 0 },
+    balanceDue: { type: Number, default: 0 },
     totalRevenue: { type: Number, default: 0 },
     approvalStatus: {
       type: String,

@@ -76,6 +76,21 @@ adminRouter.get(
 );
 
 adminRouter.patch(
+  '/vendors/applications/bulk',
+  validateBody(bulkVendorDecisionSchema),
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const body = req.body as z.infer<typeof bulkVendorDecisionSchema>;
+    const result = await adminService.bulkReviewVendorApplications({
+      vendorIds: body.vendorIds,
+      decision: body.decision,
+      reviewerUserId: principal.userId,
+    });
+    sendSuccess(res, result, 'Bulk vendor application processing complete');
+  })
+);
+
+adminRouter.patch(
   '/vendors/applications/:applicationId',
   validateBody(vendorDecisionSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
@@ -88,21 +103,6 @@ adminRouter.patch(
       adminUserId: principal.userId,
     });
     sendSuccess(res, updated, `Vendor application ${body.decision}`);
-  })
-);
-
-adminRouter.patch(
-  '/vendors/applications/bulk',
-  validateBody(bulkVendorDecisionSchema),
-  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-    const principal = getPrincipal(req);
-    const body = req.body as z.infer<typeof bulkVendorDecisionSchema>;
-    const result = await adminService.bulkReviewVendorApplications({
-      vendorIds: body.vendorIds,
-      decision: body.decision,
-      reviewerUserId: principal.userId,
-    });
-    sendSuccess(res, result, 'Bulk vendor application processing complete');
   })
 );
 
