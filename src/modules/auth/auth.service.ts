@@ -12,10 +12,7 @@ import {
 } from '@/constants/domainRules';
 import { verifyDigiLockerAadhaarToken } from '@/integrations/digilocker/digilockerAdapter';
 import { geocodeAddress } from '@/integrations/maps/googleMapsAdapter';
-import {
-  dispatchEmailNotification,
-  dispatchWhatsAppOtp,
-} from '@/integrations/messaging/notificationChannelsAdapter';
+import { dispatchEmailNotification } from '@/integrations/messaging/notificationChannelsAdapter';
 import {
   issueAppAccessToken,
   syncUserWithSupabaseAuth,
@@ -49,7 +46,7 @@ interface OtpChallengeDoc extends Document {
   _id: Types.ObjectId;
   phone?: string;
   email?: string;
-  purpose: 'LOGIN' | 'RECOVERY' | 'SIGNUP_PHONE' | 'SIGNUP_EMAIL';
+  purpose: 'LOGIN' | 'RECOVERY' | 'SIGNUP_EMAIL';
   codeHash: string;
   expiresAt: Date;
   attempts: number;
@@ -62,7 +59,7 @@ const otpChallengeSchema = new Schema<OtpChallengeDoc>(
     email: { type: String, trim: true, lowercase: true, index: true },
     purpose: {
       type: String,
-      enum: ['LOGIN', 'RECOVERY', 'SIGNUP_PHONE', 'SIGNUP_EMAIL'],
+      enum: ['LOGIN', 'RECOVERY', 'SIGNUP_EMAIL'],
       required: true,
     },
     codeHash: { type: String, required: true },
@@ -234,7 +231,7 @@ async function buildHydratedSessionPayload(
 }
 
 export const authService = {
-  async requestSignupOtps(params: {
+  async requestSignupEmailOtp(params: {
     phone: string;
     email: string;
     firstName?: string;
@@ -253,120 +250,57 @@ export const authService = {
       throw new ConflictError('An account with this email already exists');
     }
 
-    const phoneVerificationRequired = env.REQUIRE_PHONE_SIGNUP_OTP;
     const emailOtp = String(crypto.randomInt(100000, 999999));
-    const phoneOtp = phoneVerificationRequired
-      ? String(crypto.randomInt(100000, 999999))
-      : undefined;
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
-    const challengesToCreate = [
-      {
-        email: normalizedEmail,
-        purpose: 'SIGNUP_EMAIL',
-        codeHash: hashOtpCode(emailOtp, normalizedEmail),
-        expiresAt,
-      },
-      ...(phoneOtp
-        ? [
-            {
-              phone: normalizedPhone,
-              purpose: 'SIGNUP_PHONE',
-              codeHash: hashOtpCode(phoneOtp, normalizedPhone),
-              expiresAt,
-            },
-          ]
-        : []),
-    ];
-    await OtpChallengeModel.create(challengesToCreate);
+    await OtpChallengeModel.create({
+      email: normalizedEmail,
+      purpose: 'SIGNUP_EMAIL',
+      codeHash: hashOtpCode(emailOtp, normalizedEmail),
+      expiresAt,
+    });
 
     const greetingName = params.firstName?.trim() || 'Shopper';
-    const [whatsappResult, emailResult] = await Promise.all([
-      phoneOtp
-        ? dispatchWhatsAppOtp({
-            toPhone: normalizedPhone,
-            otpCode: phoneOtp,
-            recipientName: greetingName,
-            validMinutes: 10,
-          })
-        : Promise.resolve({ delivered: false }),
-      dispatchEmailNotification({
-        toEmail: normalizedEmail,
-        subject: 'Verify your Apna बाजार account (Email OTP)',
-        textBody: `Hi ${greetingName},\n\nYour Apna बाजार Email verification OTP is ${emailOtp}. It expires in 10 minutes.\n\nHar Zaroorat Ka Ek Bazaar.`,
-      }),
-    ]);
+    const emailResult = await dispatchEmailNotification({
+      toEmail: normalizedEmail,
+      subject: 'Verify your Apna बाजार account (Email OTP)',
+      textBody: `Hi ${greetingName},\n\nYour Apna बाजार Email verification OTP is ${emailOtp}. It expires in 10 minutes.\n\nHar Zaroorat Ka Ek Bazaar.`,
+    });
 
     const isNonProd = env.NODE_ENV !== 'production';
     return {
       phone: normalizedPhone,
       email: normalizedEmail,
       expiresInSeconds: 600,
-      phoneVerificationRequired,
-      whatsappDispatched: whatsappResult.delivered,
       emailDispatched: emailResult.delivered,
-      ...(isNonProd
-        ? {
-            devOtpHints: {
-              ...(phoneOtp && !whatsappResult.delivered ? { phoneOtp } : {}),
-              ...(!emailResult.delivered ? { emailOtp } : {}),
-            },
-          }
+      ...(isNonProd && !emailResult.delivered
+        ? { devOtpHints: { emailOtp } }
         : {}),
     };
   },
 
-  async verifySignupOtps(params: {
+  async verifySignupEmailOtp(params: {
     phone: string;
     email: string;
-    phoneOtp?: string;
     emailOtp: string;
   }) {
     const normalizedPhone = normalizeIndianPhone(params.phone);
     const normalizedEmail = params.email.trim().toLowerCase();
-    const phoneVerificationRequired = env.REQUIRE_PHONE_SIGNUP_OTP;
 
-    const [phoneChallenge, emailChallenge] = await Promise.all([
-      phoneVerificationRequired
-        ? OtpChallengeModel.findOne({
-            phone: normalizedPhone,
-            purpose: 'SIGNUP_PHONE',
-            consumedAt: { $exists: false },
-          }).sort({ createdAt: -1 })
-        : Promise.resolve(null),
-      OtpChallengeModel.findOne({
-        email: normalizedEmail,
-        purpose: 'SIGNUP_EMAIL',
-        consumedAt: { $exists: false },
-      }).sort({ createdAt: -1 }),
-    ]);
+    const emailChallenge = await OtpChallengeModel.findOne({
+      email: normalizedEmail,
+      purpose: 'SIGNUP_EMAIL',
+      consumedAt: { $exists: false },
+    }).sort({ createdAt: -1 });
 
-    if (phoneVerificationRequired && !phoneChallenge) {
-      throw new BadRequestError('No active mobile OTP found. Request a new OTP.');
-    }
     if (!emailChallenge) {
       throw new BadRequestError('No active email OTP found. Request a new OTP.');
-    }
-    if (phoneChallenge && phoneChallenge.expiresAt.getTime() < Date.now()) {
-      throw new BadRequestError('Mobile OTP has expired. Request a new OTP.');
     }
     if (emailChallenge.expiresAt.getTime() < Date.now()) {
       throw new BadRequestError('Email OTP has expired. Request a new OTP.');
     }
-    if ((phoneChallenge && phoneChallenge.attempts >= 5) || emailChallenge.attempts >= 5) {
+    if (emailChallenge.attempts >= 5) {
       throw new ForbiddenError('Maximum OTP verification attempts exceeded.');
-    }
-
-    if (phoneChallenge) {
-      const providedPhoneOtp = params.phoneOtp?.trim() ?? '';
-      const phoneMatches =
-        providedPhoneOtp.length === 6 &&
-        phoneChallenge.codeHash === hashOtpCode(providedPhoneOtp, normalizedPhone);
-      if (!phoneMatches) {
-        phoneChallenge.attempts += 1;
-        await phoneChallenge.save();
-        throw new UnauthorizedError('Invalid mobile number OTP code');
-      }
     }
 
     const emailMatches =
@@ -378,15 +312,8 @@ export const authService = {
       throw new UnauthorizedError('Invalid email OTP code');
     }
 
-    const now = new Date();
-    emailChallenge.consumedAt = now;
-    if (phoneChallenge) {
-      phoneChallenge.consumedAt = now;
-    }
-    await Promise.all([
-      emailChallenge.save(),
-      ...(phoneChallenge ? [phoneChallenge.save()] : []),
-    ]);
+    emailChallenge.consumedAt = new Date();
+    await emailChallenge.save();
 
     const registrationVerificationToken = jwt.sign(
       {
@@ -394,7 +321,6 @@ export const authService = {
         purpose: 'SIGNUP_VERIFIED',
         phone: normalizedPhone,
         email: normalizedEmail,
-        phoneVerified: phoneVerificationRequired,
         emailVerified: true,
       },
       env.JWT_SECRET,
@@ -406,7 +332,6 @@ export const authService = {
 
     return {
       verified: true,
-      phoneVerified: phoneVerificationRequired,
       emailVerified: true,
       registrationVerificationToken,
     };
@@ -453,7 +378,6 @@ export const authService = {
       throw new BadRequestError('First and last name are required');
     }
 
-    let phoneVerified = false;
     let emailVerified = false;
     if (params.registrationVerificationToken) {
       try {
@@ -465,13 +389,12 @@ export const authService = {
           claims.phone !== normalizedPhone ||
           (normalizedEmail && claims.email !== normalizedEmail)
         ) {
-          throw new UnauthorizedError('OTP verification does not match phone or email');
+          throw new UnauthorizedError('Email OTP verification does not match phone or email');
         }
-        phoneVerified = Boolean(claims.phoneVerified);
         emailVerified = Boolean(claims.emailVerified);
       } catch (err) {
         if (err instanceof UnauthorizedError) throw err;
-        throw new UnauthorizedError('OTP verification expired. Please verify your OTPs again.');
+        throw new UnauthorizedError('Email OTP verification expired. Please verify your email again.');
       }
     }
 
@@ -505,7 +428,7 @@ export const authService = {
       supabaseAuthId: supabaseAuthId ?? undefined,
       primaryRole: mappedRole,
       accountStatus: 'ACTIVE',
-      phoneVerified,
+      phoneVerified: false,
       emailVerified,
       lastLoginAt: new Date(),
     });
@@ -843,24 +766,16 @@ export const authService = {
       expiresAt: new Date(Date.now() + 5 * 60 * 1000),
     });
 
-    const [whatsappResult, emailResult] = await Promise.all([
-      dispatchWhatsAppOtp({
-        toPhone: normalizedPhone,
-        otpCode: numericOtp,
-        validMinutes: 5,
-      }),
-      dispatchEmailNotification({
-        toEmail: user.email,
-        subject: 'Your Apna Bazaar Verification Code',
-        textBody: `Your Apna Bazaar verification code is ${numericOtp}. Valid for 5 minutes.`,
-      }),
-    ]);
+    const emailResult = await dispatchEmailNotification({
+      toEmail: user.email,
+      subject: 'Your Apna Bazaar Verification Code',
+      textBody: `Your Apna Bazaar verification code is ${numericOtp}. Valid for 5 minutes.`,
+    });
 
     return {
       phone: normalizedPhone,
       purpose: params.purpose,
       expiresInSeconds: 300,
-      whatsappDispatched: whatsappResult.delivered,
       emailDispatched: emailResult.delivered,
     };
   },

@@ -6,7 +6,7 @@ let supabaseAdminClient: SupabaseClient | null = null;
 let supabasePublicClient: SupabaseClient | null = null;
 
 function getSupabasePublicClient(): SupabaseClient | null {
-  if (!integrationFlags.supabaseConfigured) {
+  if (!integrationFlags.supabaseConfigured || env.NODE_ENV === 'test') {
     return null;
   }
   if (!supabasePublicClient) {
@@ -18,7 +18,11 @@ function getSupabasePublicClient(): SupabaseClient | null {
 }
 
 function getSupabaseAdmin(): SupabaseClient | null {
-  if (!integrationFlags.supabaseConfigured || !env.SUPABASE_SERVICE_ROLE_KEY) {
+  if (
+    !integrationFlags.supabaseConfigured ||
+    !env.SUPABASE_SERVICE_ROLE_KEY ||
+    env.NODE_ENV === 'test'
+  ) {
     return null;
   }
   if (!supabaseAdminClient) {
@@ -127,20 +131,24 @@ export async function syncUserWithSupabaseAuth(params: {
   const normalizedEmail =
     params.email || `${params.phone.replace(/\D/g, '')}@users.apnabazaar.local`;
 
-  const { data, error } = await adminClient.auth.admin.createUser({
-    phone: params.phone,
-    email: normalizedEmail,
-    password: params.password ?? 'ApnaBazaar@2026',
-    email_confirm: true,
-    phone_confirm: true,
-    user_metadata: { fullName: params.fullName },
-  });
+  try {
+    const { data, error } = await adminClient.auth.admin.createUser({
+      phone: params.phone,
+      email: normalizedEmail,
+      password: params.password ?? 'ApnaBazaar@2026',
+      email_confirm: true,
+      phone_confirm: true,
+      user_metadata: { fullName: params.fullName },
+    });
 
-  if (error || !data.user) {
+    if (error || !data.user) {
+      return null;
+    }
+
+    return data.user.id;
+  } catch {
     return null;
   }
-
-  return data.user.id;
 }
 
 export async function updateSupabaseUserPassword(
@@ -152,7 +160,11 @@ export async function updateSupabaseUserPassword(
     return;
   }
 
-  await adminClient.auth.admin.updateUserById(supabaseAuthId, {
-    password: newPassword,
-  });
+  try {
+    await adminClient.auth.admin.updateUserById(supabaseAuthId, {
+      password: newPassword,
+    });
+  } catch {
+    // Allow local MongoDB credential update even if Supabase network call is unreachable
+  }
 }

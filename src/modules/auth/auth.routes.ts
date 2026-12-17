@@ -89,10 +89,9 @@ const signupOtpRequestSchema = z.object({
   firstName: z.string().trim().max(60).optional(),
 });
 
-const signupOtpVerifySchema = z.object({
+const signupEmailOtpVerifySchema = z.object({
   phone: z.string().trim().min(10).max(16),
   email: z.string().trim().email(),
-  phoneOtp: z.string().trim().length(6).optional(),
   emailOtp: z.string().trim().length(6),
 });
 
@@ -146,31 +145,19 @@ authRouter.post(
   validateBody(signupOtpRequestSchema),
   asyncHandler(async (req: Request, res: Response) => {
     const body = req.body as z.infer<typeof signupOtpRequestSchema>;
-    const result = await authService.requestSignupOtps(body);
-    sendSuccess(
-      res,
-      result,
-      result.phoneVerificationRequired
-        ? 'Verification OTPs sent to phone and email'
-        : 'Verification OTP sent to your email address'
-    );
+    const result = await authService.requestSignupEmailOtp(body);
+    sendSuccess(res, result, 'Verification OTP sent to your email address');
   })
 );
 
 authRouter.post(
   '/register/otp/verify',
   authRateLimiter,
-  validateBody(signupOtpVerifySchema),
+  validateBody(signupEmailOtpVerifySchema),
   asyncHandler(async (req: Request, res: Response) => {
-    const body = req.body as z.infer<typeof signupOtpVerifySchema>;
-    const result = await authService.verifySignupOtps(body);
-    sendSuccess(
-      res,
-      result,
-      result.phoneVerified
-        ? 'Phone and email verified successfully'
-        : 'Email verified successfully'
-    );
+    const body = req.body as z.infer<typeof signupEmailOtpVerifySchema>;
+    const result = await authService.verifySignupEmailOtp(body);
+    sendSuccess(res, result, 'Email verified successfully');
   })
 );
 

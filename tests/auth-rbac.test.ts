@@ -187,14 +187,10 @@ describe('Authentication, RBAC & Account Controls', () => {
       firstName: 'Priya',
     });
     expect(otpRequestRes.status).toBe(200);
-    expect(otpRequestRes.body.data.phoneVerificationRequired).toBe(false);
-    expect(otpRequestRes.body.data.whatsappDispatched).toBe(false);
     expect(typeof otpRequestRes.body.data.emailDispatched).toBe('boolean');
-    const { phoneOtp, emailOtp } = otpRequestRes.body.data.devOtpHints as {
-      phoneOtp?: string;
+    const { emailOtp } = otpRequestRes.body.data.devOtpHints as {
       emailOtp: string;
     };
-    expect(phoneOtp).toBeUndefined();
     expect(emailOtp).toHaveLength(6);
 
     const wrongOtpRes = await request(app).post('/api/v1/auth/register/otp/verify').send({
@@ -210,7 +206,6 @@ describe('Authentication, RBAC & Account Controls', () => {
       emailOtp,
     });
     expect(verifiedRes.status).toBe(200);
-    expect(verifiedRes.body.data.phoneVerified).toBe(false);
     expect(verifiedRes.body.data.emailVerified).toBe(true);
     const verificationToken = verifiedRes.body.data.registrationVerificationToken as string;
 
