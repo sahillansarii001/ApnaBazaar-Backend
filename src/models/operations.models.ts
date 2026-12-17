@@ -211,3 +211,26 @@ export const PlatformSettingModel = model<PlatformSettingDocument>(
   'PlatformSetting',
   platformSettingSchema
 );
+
+export interface OrderMessageDocument extends Document {
+  _id: Types.ObjectId;
+  orderId: Types.ObjectId;
+  senderUserId: Types.ObjectId;
+  senderRole: string;
+  senderName: string;
+  message: string;
+  createdAt: Date;
+}
+
+const orderMessageSchema = new Schema<OrderMessageDocument>(
+  {
+    orderId: { type: Schema.Types.ObjectId, ref: 'Order', required: true, index: true },
+    senderUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    senderRole: { type: String, required: true },
+    senderName: { type: String, required: true },
+    message: { type: String, required: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false } }
+);
+
+export const OrderMessageModel = model<OrderMessageDocument>('OrderMessage', orderMessageSchema);

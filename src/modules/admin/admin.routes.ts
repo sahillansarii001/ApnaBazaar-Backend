@@ -20,6 +20,15 @@ const vendorDecisionSchema = z.object({
   reviewNote: z.string().trim().optional(),
 });
 
+const bulkVendorDecisionSchema = z.object({
+  vendorIds: z.array(z.string().min(1)).min(1),
+  decision: z.enum(['approved', 'rejected', 'docs-requested']),
+});
+
+const bulkPayoutProcessSchema = z.object({
+  payoutIds: z.array(z.string().min(1)).min(1),
+});
+
 const customerStatusSchema = z.object({
   status: z.enum(['active', 'blocked']),
 });
@@ -79,6 +88,35 @@ adminRouter.patch(
       adminUserId: principal.userId,
     });
     sendSuccess(res, updated, `Vendor application ${body.decision}`);
+  })
+);
+
+adminRouter.patch(
+  '/vendors/applications/bulk',
+  validateBody(bulkVendorDecisionSchema),
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const body = req.body as z.infer<typeof bulkVendorDecisionSchema>;
+    const result = await adminService.bulkReviewVendorApplications({
+      vendorIds: body.vendorIds,
+      decision: body.decision,
+      reviewerUserId: principal.userId,
+    });
+    sendSuccess(res, result, 'Bulk vendor application processing complete');
+  })
+);
+
+adminRouter.post(
+  '/payouts/bulk-process',
+  validateBody(bulkPayoutProcessSchema),
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const body = req.body as z.infer<typeof bulkPayoutProcessSchema>;
+    const result = await adminService.bulkProcessPayouts({
+      payoutIds: body.payoutIds,
+      reviewerUserId: principal.userId,
+    });
+    sendSuccess(res, result, 'Bulk payout processing complete');
   })
 );
 

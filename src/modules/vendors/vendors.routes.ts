@@ -17,6 +17,17 @@ const updateVendorOrderStatusSchema = z.object({
 });
 
 const rejectOrderSchema = z.object({
+  reasonCode: z
+    .enum([
+      'OUT_OF_STOCK',
+      'STORE_CLOSED',
+      'PRODUCT_UNAVAILABLE',
+      'DELIVERY_UNAVAILABLE',
+      'INCORRECT_ORDER_DETAILS',
+      'TECHNICAL_ISSUE',
+      'OTHER',
+    ])
+    .optional(),
   reason: z.string().trim().max(240).optional(),
 });
 
@@ -74,6 +85,7 @@ vendorsRouter.post(
       vendorId: principal.vendorId!,
       actorUserId: principal.userId,
       shopOrderId: String(req.params.orderId),
+      reasonCode: body.reasonCode,
       reason: body.reason,
     });
     sendSuccess(res, updated, 'Vendor order rejected');

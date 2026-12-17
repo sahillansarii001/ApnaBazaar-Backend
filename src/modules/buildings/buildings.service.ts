@@ -12,7 +12,7 @@ import {
 } from '@/models';
 import { notificationsService } from '@/modules/notifications/notifications.service';
 import { emitSocketEvent } from '@/sockets/socketGateway';
-import { BadRequestError, ForbiddenError, NotFoundError } from '@/utils/errors';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '@/utils/errors';
 
 const CATEGORY_TO_CLIENT: Record<
   string,
@@ -281,8 +281,28 @@ export const buildingsService = {
     });
     if (!slot) throw new NotFoundError('Delivery slot not found');
 
+    if (!slot.isActive) {
+      const conflictingSlot = await BuildingDeliverySlotModel.findOne({
+        buildingId,
+        _id: { $ne: slot._id },
+        title: slot.title,
+        isActive: true,
+      });
+      if (conflictingSlot) {
+        throw new ConflictError(
+          `Delivery slot conflict: An active delivery window '${slot.title}' is already enabled for this building`
+        );
+      }
+    }
+
     slot.isActive = !slot.isActive;
     await slot.save();
+
+    emitSocketEvent(`building:${buildingId}`, 'building:slot_toggled', {
+      slotId: String(slot._id),
+      isActive: slot.isActive,
+    });
+
     return slot.toObject();
   },
 

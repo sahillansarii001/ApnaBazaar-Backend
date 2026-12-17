@@ -11,6 +11,7 @@ import {
   DeliveryPackageModel,
   DeliveryPartnerDocumentModel,
   DeliveryPartnerModel,
+  DeliveryPayoutModel,
   GroupCampaignModel,
   OrderItemModel,
   OrderModel,
@@ -858,12 +859,66 @@ export const adminService = {
       body: 'Your Apna बाजार account password was updated by platform administration.',
       category: 'ACCOUNT_SECURITY',
     });
+  },
 
-    return {
-      id: String(user._id),
-      role: ROLE_ENUM_TO_CLIENT_SLUG[user.primaryRole],
-      passwordUpdated: true,
-    };
+  async bulkReviewVendorApplications(params: {
+    vendorIds: string[];
+    decision: 'approved' | 'rejected' | 'docs-requested';
+    reviewerUserId: string;
+  }) {
+    const successful: string[] = [];
+    const failed: Array<{ id: string; reason: string }> = [];
+
+    for (const vendorId of params.vendorIds) {
+      try {
+        await this.reviewVendorApplication({
+          applicationId: vendorId,
+          decision: params.decision,
+          adminUserId: params.reviewerUserId,
+        });
+        successful.push(vendorId);
+      } catch (error) {
+        failed.push({
+          id: vendorId,
+          reason: error instanceof Error ? error.message : 'Processing error',
+        });
+      }
+    }
+
+    return { successful, failed, totalProcessed: params.vendorIds.length };
+  },
+
+  async bulkProcessPayouts(params: {
+    payoutIds: string[];
+    reviewerUserId: string;
+  }) {
+    const successful: string[] = [];
+    const failed: Array<{ id: string; reason: string }> = [];
+
+    for (const payoutId of params.payoutIds) {
+      try {
+        const payout = await DeliveryPayoutModel.findById(payoutId);
+        if (!payout) {
+          failed.push({ id: payoutId, reason: 'Payout record not found' });
+          continue;
+        }
+        if (payout.status === 'SETTLED') {
+          failed.push({ id: payoutId, reason: 'Already settled' });
+          continue;
+        }
+        payout.status = 'SETTLED';
+        payout.settledAt = new Date();
+        await payout.save();
+        successful.push(payoutId);
+      } catch (error) {
+        failed.push({
+          id: payoutId,
+          reason: error instanceof Error ? error.message : 'Processing error',
+        });
+      }
+    }
+
+    return { successful, failed, totalProcessed: params.payoutIds.length };
   },
 
   async verifyDeliveryPartner(params: {

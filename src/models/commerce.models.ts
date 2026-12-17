@@ -232,6 +232,7 @@ export interface ShopOrderDocument extends Document {
   platformCommission: number;
   netShopAmount: number;
   status: OrderStatus;
+  rejectionReasonCode?: string;
   rejectionReason?: string;
   isGroupDeal: boolean;
   placedAt: Date;
@@ -247,6 +248,7 @@ const shopOrderSchema = new Schema<ShopOrderDocument>(
     platformCommission: { type: Number, required: true },
     netShopAmount: { type: Number, required: true },
     status: { type: String, required: true, default: 'PENDING_PAYMENT' },
+    rejectionReasonCode: { type: String },
     rejectionReason: { type: String },
     isGroupDeal: { type: Boolean, default: false },
     placedAt: { type: Date, default: Date.now },

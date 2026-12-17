@@ -35,6 +35,18 @@ export type OrderStatus =
   | 'REFUNDED'
   | 'FAILED';
 
+export const VENDOR_REJECTION_REASON_CODES = [
+  'OUT_OF_STOCK',
+  'STORE_CLOSED',
+  'PRODUCT_UNAVAILABLE',
+  'DELIVERY_UNAVAILABLE',
+  'INCORRECT_ORDER_DETAILS',
+  'TECHNICAL_ISSUE',
+  'OTHER',
+] as const;
+
+export type VendorRejectionReasonCode = (typeof VENDOR_REJECTION_REASON_CODES)[number];
+
 export type GroupCampaignStatus =
   | 'ACTIVE'
   | 'TARGET_REACHED'

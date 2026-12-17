@@ -38,6 +38,7 @@ import { residentsRouter } from '@/modules/residents/residents.routes';
 import { reviewsRouter } from '@/modules/reviews/reviews.routes';
 import { shopsRouter } from '@/modules/shops/shops.routes';
 import { supportRouter } from '@/modules/support/support.routes';
+import { chatRouter } from '@/modules/chat/chat.routes';
 import { uploadsRouter } from '@/modules/uploads/uploads.routes';
 import { usersRouter } from '@/modules/users/users.routes';
 import { vendorsRouter } from '@/modules/vendors/vendors.routes';
@@ -144,6 +145,7 @@ export function createApp() {
   v1Router.use('/notifications', notificationsRouter);
   v1Router.use('/reviews', reviewsRouter);
   v1Router.use('/support', supportRouter);
+  v1Router.use('/chat', chatRouter);
   v1Router.use('/admin', adminRouter);
   v1Router.use('/analytics', analyticsRouter);
   v1Router.use('/uploads', uploadsRouter);
