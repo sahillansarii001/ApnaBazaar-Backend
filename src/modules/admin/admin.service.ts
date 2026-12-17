@@ -859,6 +859,11 @@ export const adminService = {
       body: 'Your Apna बाजार account password was updated by platform administration.',
       category: 'ACCOUNT_SECURITY',
     });
+
+    return {
+      userId: String(user._id),
+      passwordUpdated: true,
+    };
   },
 
   async bulkReviewVendorApplications(params: {

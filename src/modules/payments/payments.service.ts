@@ -98,7 +98,10 @@ export const paymentsService = {
     orderId: string;
     customerId: string;
   }) {
-    if (env.NODE_ENV === 'production' || integrationFlags.razorpayConfigured) {
+    if (
+      env.NODE_ENV === 'production' ||
+      (integrationFlags.razorpayConfigured && env.NODE_ENV !== 'test')
+    ) {
       throw new ForbiddenError(
         'Sandbox signature helper is disabled when live Razorpay keys are configured'
       );
