@@ -1,7 +1,6 @@
 import { env } from '@/config/env';
 import {
   canTransitionOrderStatus,
-  type OrderStatus,
   type PaymentMethod,
 } from '@/constants/domainRules';
 import { calculateRouteMetrics } from '@/integrations/maps/googleMapsAdapter';
@@ -15,11 +14,9 @@ import {
   CustomerModel,
   DeliveryAssignmentModel,
   DeliveryPackageModel,
-  DeliveryPartnerModel,
   DeliveryStopModel,
   GroupCampaignModel,
   InventoryModel,
-  InventoryMovementModel,
   OrderItemModel,
   OrderModel,
   OrderStatusHistoryModel,
@@ -39,7 +36,6 @@ import { emitSocketEvent } from '@/sockets/socketGateway';
 import {
   BadRequestError,
   ConflictError,
-  ForbiddenError,
   NotFoundError,
 } from '@/utils/errors';
 import { calculateCommissionSplit, roundRupees, sumRupees } from '@/utils/money';
@@ -118,82 +114,45 @@ export const ordersService = {
           day: '2-digit',
           month: 'short',
         }),
-        paymentLabel:
-          order.paymentStatus === 'CAPTURED'
-            ? `Paid (${order.paymentMethod})`
-            : order.paymentMethod,
         isGroupOrder: order.isGroupOrder,
-        shopOrdersCount: childShopOrders.length,
-        packagesCount: orderPackages.length,
+        packages: orderPackages.map((pkg) => ({
+          id: String(pkg._id),
+          packageCode: pkg.packageCode,
+          pickupVerified: pkg.pickupVerified,
+          handoverVerified: pkg.handoverVerified,
+        })),
       };
     });
   },
 
-  async getOrderDetails(orderId: string, customerId?: string, allowAdmin = false) {
-    const order = await OrderModel.findById(orderId).lean();
-    if (!order) throw new NotFoundError('Order not found');
-    if (!allowAdmin && customerId && String(order.customerId) !== customerId) {
-      throw new ForbiddenError('Access denied for this order');
+  async getOrderDetails(
+    orderId: string,
+    customerId?: string,
+    isAdmin = false
+  ) {
+    const query: Record<string, unknown> = { _id: orderId };
+    if (!isAdmin && customerId) {
+      query.customerId = customerId;
     }
+    const order = await OrderModel.findOne(query).lean();
+    if (!order) throw new NotFoundError('Order not found');
 
-    const [shopOrders, history, payments, assignments, packages] = await Promise.all([
+    const [shopOrders, statusHistory] = await Promise.all([
       ShopOrderModel.find({ orderId: order._id }).populate('shopId').lean(),
-      OrderStatusHistoryModel.find({ orderId: order._id }).sort({ createdAt: 1 }).lean(),
-      PaymentModel.find({ orderId: order._id }).lean(),
-      DeliveryAssignmentModel.find({ orderId: order._id }).lean(),
-      DeliveryPackageModel.find({
-        customerId: order.customerId,
-      }).lean(),
+      OrderStatusHistoryModel.find({ orderId: order._id })
+        .sort({ createdAt: 1 })
+        .lean(),
     ]);
 
-    const items = await OrderItemModel.find({
+    const orderItems = await OrderItemModel.find({
       shopOrderId: { $in: shopOrders.map((so) => so._id) },
     }).lean();
 
-    const matchingPackages = packages.filter((pkg) =>
-      shopOrders.some((so) => String(so._id) === String(pkg.shopOrderId))
-    );
-
     return {
       order,
-      shopOrders: shopOrders.map((so) => ({
-        ...so,
-        items: items.filter((i) => String(i.shopOrderId) === String(so._id)),
-      })),
-      statusHistory: history,
-      payments,
-      deliveryAssignments: assignments,
-      packages: matchingPackages,
-    };
-  },
-
-  async generateInvoice(orderId: string, customerId: string) {
-    const details = await this.getOrderDetails(orderId, customerId);
-    const { order, shopOrders } = details;
-    return {
-      invoiceNumber: `INV-${order.orderNumber.replace('#', '')}`,
-      issuedAt: order.placedAt.toISOString(),
-      orderNumber: order.orderNumber,
-      customerDeliveryAddress: order.deliveryAddressSnapshot,
-      paymentMethod: order.paymentMethod,
-      paymentStatus: order.paymentStatus,
-      lineGroups: shopOrders.map((so) => {
-        const shop = so.shopId as unknown as { name?: string; addressLine?: string };
-        return {
-          shopName: shop?.name ?? 'Local Shop',
-          shopAddress: shop?.addressLine ?? '',
-          vendorOrderNumber: so.vendorOrderNumber,
-          subtotal: so.subtotal,
-          items: so.items,
-        };
-      }),
-      totals: {
-        regularSubtotal: order.regularSubtotal,
-        groupSavingsAmount: order.groupSavingsAmount,
-        couponDiscountAmount: order.couponDiscountAmount,
-        deliveryFee: order.deliveryFee,
-        payableTotal: order.payableTotal,
-      },
+      shopOrders,
+      items: orderItems,
+      statusHistory,
     };
   },
 
@@ -213,18 +172,19 @@ export const ordersService = {
         customerId: params.customerId,
         idempotencyKey: params.idempotencyKey,
       }).lean();
+
       if (existingOrder) {
-        const payment = await PaymentModel.findOne({ orderId: existingOrder._id }).lean();
+        const existingShopOrders = await ShopOrderModel.find({
+          orderId: existingOrder._id,
+        }).lean();
+        const existingPayment = await PaymentModel.findOne({
+          orderId: existingOrder._id,
+        }).lean();
+
         return {
           order: existingOrder,
-          payment,
-          gatewayOrder: payment?.razorpayOrderId
-            ? {
-                gatewayOrderId: payment.razorpayOrderId,
-                amountPaise: Math.round(payment.amount * 100),
-                currency: payment.currency,
-              }
-            : null,
+          shopOrders: existingShopOrders,
+          payment: existingPayment,
           idempotentReplay: true,
         };
       }
@@ -308,7 +268,6 @@ export const ordersService = {
       };
     });
 
-    // Atomic stock deduction with clean rollback on failure
     const deductedStock: Array<{
       inventoryId: string;
       quantity: number;
@@ -337,14 +296,6 @@ export const ordersService = {
             $set: { isLowStock: isNowLowStock },
           });
         }
-
-        await InventoryMovementModel.create({
-          inventoryId: updatedInventory._id,
-          delta: -line.quantity,
-          balanceAfter: updatedInventory.stockCount,
-          reason: 'ORDER_CHECKOUT',
-          actorUserId: params.actorUserId,
-        });
 
         deductedStock.push({
           inventoryId: String(updatedInventory._id),
@@ -431,7 +382,6 @@ export const ordersService = {
       await CouponModel.findByIdAndUpdate(couponId, { $inc: { usedCount: 1 } });
     }
 
-    // Group lines by shop to build isolated ShopOrder records
     const linesByShop = new Map<string, typeof validatedLines>();
     for (const line of validatedLines) {
       const key = String(line.shop._id);
@@ -557,7 +507,6 @@ export const ordersService = {
       });
     }
 
-    // Clear cart after confirmed order
     const cart = await CartModel.findOne({ customerId: order.customerId }).lean();
     if (cart) {
       await CartItemModel.deleteMany({ cartId: cart._id });
@@ -569,7 +518,6 @@ export const ordersService = {
     }).lean();
     const shopMap = new Map(shops.map((s) => [String(s._id), s]));
 
-    // Record vendor settlement ledger entries & notify vendors
     const customerProfile = customer
       ? await UserProfileModel.findOne({ userId: customer.userId }).lean()
       : null;
@@ -611,181 +559,13 @@ export const ordersService = {
         });
       }
 
+      // Notify vendor ONLY when customer places an order
       emitSocketEvent(`shop:${String(shop._id)}`, 'order:created', {
         orderId: String(order._id),
         shopOrderId: String(shopOrder._id),
         orderNumber: order.orderNumber,
         amount: shopOrder.subtotal,
       });
-    }
-
-    // Create DeliveryAssignment if not already provisioned
-    const existingAssignment = await DeliveryAssignmentModel.findOne({
-      orderId: order._id,
-    }).lean();
-
-    let resolvedBuildingId: string | undefined;
-
-    if (!existingAssignment) {
-      const escapedBuilding = order.buildingName
-        .trim()
-        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const building = escapedBuilding
-        ? await BuildingModel.findOne({
-            deletedAt: { $exists: false },
-            $or: [
-              { name: { $regex: escapedBuilding, $options: 'i' } },
-              { societyFullName: { $regex: escapedBuilding, $options: 'i' } },
-            ],
-          }).lean()
-        : null;
-      if (building) {
-        resolvedBuildingId = String(building._id);
-      }
-
-      const primaryShop = shopMap.get(String(shopOrders[0]?.shopId));
-      const routeMetrics = primaryShop
-        ? await calculateRouteMetrics(
-            { latitude: primaryShop.latitude, longitude: primaryShop.longitude },
-            {
-              latitude: building?.latitude ?? 12.9748,
-              longitude: building?.longitude ?? 77.6416,
-            }
-          )
-        : { distanceKm: 2.2, etaMinutes: 16 };
-
-      const customerUser = customer
-        ? await (await import('@/models')).UserModel.findById(customer.userId).lean()
-        : null;
-
-      // Eligible partner discovery by online availability + capacity
-      const eligiblePartner = await DeliveryPartnerModel.findOne({
-        verificationStatus: 'APPROVED',
-        isOnline: true,
-        isAvailable: true,
-      }).lean();
-
-      const assignment = await DeliveryAssignmentModel.create({
-        orderId: order._id,
-        partnerId: eligiblePartner?._id,
-        buildingId: building?._id,
-        orderNumber: order.orderNumber,
-        tagLabel:
-          shopOrders.length > 1
-            ? `Multi-Shop • ${shopOrders.length} Stops`
-            : order.isGroupOrder
-              ? 'Group Deal'
-              : 'Express',
-        packageSummary: `${shopOrders.length} ${shopOrders.length === 1 ? 'package' : 'packages'} • ${routeMetrics.distanceKm} km`,
-        estMinutes: routeMetrics.etaMinutes,
-        payoutAmount: roundRupees(40 + routeMetrics.distanceKm * 10),
-        totalDistanceKm: routeMetrics.distanceKm,
-        dropTitle: `${order.flatLabel}, ${order.buildingName}`,
-        dropAddressLine: order.deliveryAddressSnapshot,
-        dropCustomerName: customerProfile?.fullName ?? 'Customer',
-        dropCustomerPhone: customerUser?.phone ?? '+91 98450 00000',
-        dropNote: 'Verify package QR upon handover.',
-        dropLat: building?.latitude ?? 12.9748,
-        dropLng: building?.longitude ?? 77.6416,
-        paymentLabel:
-          order.paymentMethod === 'COD'
-            ? 'Cash on Delivery'
-            : `Paid (${order.paymentMethod})`,
-        status: 'PENDING_ACCEPTANCE',
-      });
-
-      const stopsToCreate = shopOrders.map((shopOrder, index) => {
-        const shop = shopMap.get(String(shopOrder.shopId));
-        return {
-          assignmentId: assignment._id,
-          shopOrderId: shopOrder._id,
-          shopId: shopOrder.shopId,
-          stopOrder: index + 1,
-          stopType: 'PICKUP' as const,
-          title: shop?.name ?? 'Local Shop',
-          addressLine: shop?.addressLine ?? 'Indiranagar',
-          latitude: shop?.latitude ?? 12.9739,
-          longitude: shop?.longitude ?? 77.6401,
-          distanceKm: 0.6,
-        };
-      });
-
-      stopsToCreate.push({
-        assignmentId: assignment._id,
-        shopOrderId: shopOrders[0]._id,
-        shopId: shopOrders[0].shopId,
-        stopOrder: shopOrders.length + 1,
-        stopType: 'DROP' as unknown as 'PICKUP',
-        title: `${order.flatLabel}, ${order.buildingName}`,
-        addressLine: order.deliveryAddressSnapshot,
-        latitude: building?.latitude ?? 12.9748,
-        longitude: building?.longitude ?? 77.6416,
-        distanceKm: routeMetrics.distanceKm,
-      });
-
-      await DeliveryStopModel.insertMany(stopsToCreate);
-
-      const itemsAll = await OrderItemModel.find({
-        shopOrderId: { $in: shopOrders.map((so) => so._id) },
-      }).lean();
-
-      for (let idx = 0; idx < shopOrders.length; idx++) {
-        const shopOrder = shopOrders[idx];
-        const pkgItems = itemsAll.filter(
-          (i) => String(i.shopOrderId) === String(shopOrder._id)
-        );
-        const pkg = await DeliveryPackageModel.create({
-          assignmentId: assignment._id,
-          shopOrderId: shopOrder._id,
-          shopId: shopOrder.shopId,
-          customerId: order.customerId,
-          packageCode: `PKG-${order.orderNumber.replace('#AB-', '')}-0${idx + 1}`,
-          description:
-            pkgItems.map((i) => `${i.productName} (${i.quantity})`).join(', ') ||
-            'Grocery Package',
-          pickupVerified: false,
-          handoverVerified: false,
-        });
-
-        const pickupQr = issueSignedQrToken();
-        const handoverQr = issueSignedQrToken();
-        await QRTokenModel.insertMany([
-          {
-            packageId: pkg._id,
-            orderId: order._id,
-            shopOrderId: shopOrder._id,
-            purpose: 'PICKUP',
-            tokenHash: pickupQr.tokenHash,
-            tokenPrefix: pickupQr.tokenPrefix,
-            issuedToUserId: eligiblePartner ? eligiblePartner.userId : undefined,
-            expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
-          },
-          {
-            packageId: pkg._id,
-            orderId: order._id,
-            shopOrderId: shopOrder._id,
-            purpose: 'HANDOVER',
-            tokenHash: handoverQr.tokenHash,
-            tokenPrefix: handoverQr.tokenPrefix,
-            issuedToUserId: customer?.userId,
-            expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
-          },
-        ]);
-      }
-
-      if (eligiblePartner) {
-        await notificationsService.createAndQueue({
-          userId: String(eligiblePartner.userId),
-          title: `New Delivery Assignment ${order.orderNumber}`,
-          body: `${shopOrders.length} pickup stop(s) • Earn ₹${assignment.payoutAmount}.`,
-          category: 'DELIVERY_ASSIGNMENT',
-        });
-        emitSocketEvent(`delivery:${String(eligiblePartner._id)}`, 'delivery:assigned', {
-          assignmentId: String(assignment._id),
-          orderNumber: order.orderNumber,
-          payoutAmount: assignment.payoutAmount,
-        });
-      }
     }
 
     if (customer?.userId) {
@@ -806,15 +586,175 @@ export const ordersService = {
       orderNumber: order.orderNumber,
       amount: order.payableTotal,
     });
-    if (resolvedBuildingId) {
-      emitSocketEvent(`building:${resolvedBuildingId}`, 'building:delivery_updated', {
-        orderId: String(order._id),
-        orderNumber: order.orderNumber,
-        status: 'PENDING_ACCEPTANCE',
-      });
-    }
 
     return order.toObject();
+  },
+
+  async provisionDeliveryAssignmentForOrder(orderId: string) {
+    const order = await OrderModel.findById(orderId).lean();
+    if (!order) return null;
+
+    const existingAssignment = await DeliveryAssignmentModel.findOne({
+      orderId: order._id,
+    }).lean();
+    if (existingAssignment) return existingAssignment;
+
+    const shopOrders = await ShopOrderModel.find({ orderId: order._id }).lean();
+    if (shopOrders.length === 0) return null;
+
+    const shops = await ShopModel.find({
+      _id: { $in: shopOrders.map((so) => so.shopId) },
+    }).lean();
+    const shopMap = new Map(shops.map((s) => [String(s._id), s]));
+
+    const escapedBuilding = order.buildingName
+      .trim()
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const building = escapedBuilding
+      ? await BuildingModel.findOne({
+          deletedAt: { $exists: false },
+          $or: [
+            { name: { $regex: escapedBuilding, $options: 'i' } },
+            { societyFullName: { $regex: escapedBuilding, $options: 'i' } },
+          ],
+        }).lean()
+      : null;
+
+    const primaryShop = shopMap.get(String(shopOrders[0]?.shopId));
+    const routeMetrics = primaryShop
+      ? await calculateRouteMetrics(
+          { latitude: primaryShop.latitude, longitude: primaryShop.longitude },
+          {
+            latitude: building?.latitude ?? 12.9748,
+            longitude: building?.longitude ?? 77.6416,
+          }
+        )
+      : { distanceKm: 2.2, etaMinutes: 16 };
+
+    const customer = await CustomerModel.findById(order.customerId).lean();
+    const customerProfile = customer
+      ? await UserProfileModel.findOne({ userId: customer.userId }).lean()
+      : null;
+    const customerUser = customer
+      ? await (await import('@/models')).UserModel.findById(customer.userId).lean()
+      : null;
+
+    const assignment = await DeliveryAssignmentModel.create({
+      orderId: order._id,
+      buildingId: building?._id,
+      orderNumber: order.orderNumber,
+      tagLabel:
+        shopOrders.length > 1
+          ? `Multi-Shop • ${shopOrders.length} Stops`
+          : order.isGroupOrder
+            ? 'Group Deal'
+            : 'Express',
+      packageSummary: `${shopOrders.length} ${shopOrders.length === 1 ? 'package' : 'packages'} • ${routeMetrics.distanceKm} km`,
+      estMinutes: routeMetrics.etaMinutes,
+      payoutAmount: roundRupees(40 + routeMetrics.distanceKm * 10),
+      totalDistanceKm: routeMetrics.distanceKm,
+      dropTitle: `${order.flatLabel}, ${order.buildingName}`,
+      dropAddressLine: order.deliveryAddressSnapshot,
+      dropCustomerName: customerProfile?.fullName ?? 'Customer',
+      dropCustomerPhone: customerUser?.phone ?? '+91 98450 00000',
+      dropNote: 'Verify package QR upon handover.',
+      dropLat: building?.latitude ?? 12.9748,
+      dropLng: building?.longitude ?? 77.6416,
+      paymentLabel:
+        order.paymentMethod === 'COD'
+          ? 'Cash on Delivery'
+          : `Paid (${order.paymentMethod})`,
+      status: 'PENDING_ACCEPTANCE',
+    });
+
+    const stopsToCreate = shopOrders.map((shopOrder, index) => {
+      const shop = shopMap.get(String(shopOrder.shopId));
+      return {
+        assignmentId: assignment._id,
+        shopOrderId: shopOrder._id,
+        shopId: shopOrder.shopId,
+        stopOrder: index + 1,
+        stopType: 'PICKUP' as const,
+        title: shop?.name ?? 'Local Shop',
+        addressLine: shop?.addressLine ?? 'Indiranagar',
+        latitude: shop?.latitude ?? 12.9739,
+        longitude: shop?.longitude ?? 77.6401,
+        distanceKm: 0.6,
+      };
+    });
+
+    stopsToCreate.push({
+      assignmentId: assignment._id,
+      shopOrderId: shopOrders[0]._id,
+      shopId: shopOrders[0].shopId,
+      stopOrder: shopOrders.length + 1,
+      stopType: 'DROP' as unknown as 'PICKUP',
+      title: `${order.flatLabel}, ${order.buildingName}`,
+      addressLine: order.deliveryAddressSnapshot,
+      latitude: building?.latitude ?? 12.9748,
+      longitude: building?.longitude ?? 77.6416,
+      distanceKm: routeMetrics.distanceKm,
+    });
+
+    await DeliveryStopModel.insertMany(stopsToCreate);
+
+    const itemsAll = await OrderItemModel.find({
+      shopOrderId: { $in: shopOrders.map((so) => so._id) },
+    }).lean();
+
+    for (let idx = 0; idx < shopOrders.length; idx++) {
+      const shopOrder = shopOrders[idx];
+      const pkgItems = itemsAll.filter(
+        (i) => String(i.shopOrderId) === String(shopOrder._id)
+      );
+      const pkg = await DeliveryPackageModel.create({
+        assignmentId: assignment._id,
+        shopOrderId: shopOrder._id,
+        shopId: shopOrder.shopId,
+        customerId: order.customerId,
+        packageCode: `PKG-${order.orderNumber.replace('#AB-', '')}-0${idx + 1}`,
+        description:
+          pkgItems.map((i) => `${i.productName} (${i.quantity})`).join(', ') ||
+          'Grocery Package',
+        pickupVerified: false,
+        handoverVerified: false,
+      });
+
+      const pickupQr = issueSignedQrToken();
+      const handoverQr = issueSignedQrToken();
+      await QRTokenModel.insertMany([
+        {
+          packageId: pkg._id,
+          orderId: order._id,
+          shopOrderId: shopOrder._id,
+          purpose: 'PICKUP',
+          tokenHash: pickupQr.tokenHash,
+          tokenPrefix: pickupQr.tokenPrefix,
+          expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
+        },
+        {
+          packageId: pkg._id,
+          orderId: order._id,
+          shopOrderId: shopOrder._id,
+          purpose: 'HANDOVER',
+          tokenHash: handoverQr.tokenHash,
+          tokenPrefix: handoverQr.tokenPrefix,
+          issuedToUserId: customer?.userId,
+          expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
+        },
+      ]);
+    }
+
+    // Broadcast new delivery request ONLY when vendor marks ready for pickup
+    emitSocketEvent('admin:operations', 'delivery:new_assignment', {
+      assignmentId: String(assignment._id),
+      orderNumber: order.orderNumber,
+      payoutAmount: assignment.payoutAmount,
+      pickupShop: primaryShop?.name ?? 'Local Kirana',
+      dropAddress: order.deliveryAddressSnapshot,
+    });
+
+    return assignment.toObject();
   },
 
   async cancelCustomerOrder(params: {
@@ -827,45 +767,23 @@ export const ordersService = {
       _id: params.orderId,
       customerId: params.customerId,
     });
+
     if (!order) throw new NotFoundError('Order not found');
 
     if (!canTransitionOrderStatus(order.overallStatus, 'CANCELLED')) {
       throw new BadRequestError(
-        `Order in status ${order.overallStatus} cannot be cancelled directly`
+        `Order in ${order.overallStatus} state cannot be cancelled`
       );
     }
 
-    const previousStatus: OrderStatus = order.overallStatus;
+    const previousStatus = order.overallStatus;
     order.overallStatus = 'CANCELLED';
     await order.save();
 
-    const shopOrders = await ShopOrderModel.find({ orderId: order._id }).lean();
     await ShopOrderModel.updateMany(
       { orderId: order._id },
-      { $set: { status: 'CANCELLED', rejectionReason: params.reason } }
+      { $set: { status: 'CANCELLED' } }
     );
-
-    const items = await OrderItemModel.find({
-      shopOrderId: { $in: shopOrders.map((so) => so._id) },
-    }).lean();
-
-    for (const item of items) {
-      const inv = await InventoryModel.findOneAndUpdate(
-        { productId: item.productId },
-        { $inc: { stockCount: item.quantity } },
-        { new: true }
-      ).lean();
-      if (inv) {
-        await InventoryMovementModel.create({
-          inventoryId: inv._id,
-          delta: item.quantity,
-          balanceAfter: inv.stockCount,
-          reason: 'ORDER_CANCELLED_RESTOCK',
-          referenceId: String(order._id),
-          actorUserId: params.actorUserId,
-        });
-      }
-    }
 
     await OrderStatusHistoryModel.create({
       orderId: order._id,
@@ -875,30 +793,84 @@ export const ordersService = {
       note: params.reason ?? 'Cancelled by customer',
     });
 
-    emitSocketEvent(`order:${String(order._id)}`, 'order:status_updated', {
-      orderId: String(order._id),
-      status: 'CANCELLED',
-    });
-
     return order.toObject();
   },
 
-  async reorderIntoCart(orderId: string, customerId: string) {
-    const details = await this.getOrderDetails(orderId, customerId);
-    const { cartService } = await import('@/modules/cart/cart.service');
+  async generateInvoice(orderId: string, customerId: string) {
+    const order = await OrderModel.findOne({ _id: orderId, customerId }).lean();
+    if (!order) throw new NotFoundError('Order invoice unavailable');
 
-    for (const shopOrder of details.shopOrders) {
-      for (const item of shopOrder.items) {
-        await cartService.addItem({
-          customerId,
-          productId: String(item.productId),
-          shopId: String(shopOrder.shopId),
+    const shopOrders = await ShopOrderModel.find({ orderId: order._id })
+      .populate('shopId')
+      .lean();
+    const items = await OrderItemModel.find({
+      shopOrderId: { $in: shopOrders.map((so) => so._id) },
+    }).lean();
+
+    return {
+      invoiceNumber: `INV-${order.orderNumber.replace('#AB-', '')}`,
+      invoiceDate: order.placedAt.toISOString(),
+      orderNumber: order.orderNumber,
+      customerAddress: order.deliveryAddressSnapshot,
+      regularSubtotal: order.regularSubtotal,
+      groupSavingsAmount: order.groupSavingsAmount,
+      couponDiscountAmount: order.couponDiscountAmount,
+      deliveryFee: order.deliveryFee,
+      payableTotal: order.payableTotal,
+      paymentMethod: order.paymentMethod,
+      paymentStatus: order.paymentStatus,
+      items: items.map((i) => ({
+        productName: i.productName,
+        packLabel: i.packLabel,
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+        mrpUnitPrice: i.mrpUnitPrice,
+        lineTotal: i.lineTotal,
+      })),
+    };
+  },
+
+  async reorderIntoCart(orderId: string, customerId: string) {
+    const shopOrders = await ShopOrderModel.find({ orderId }).lean();
+    if (shopOrders.length === 0) throw new NotFoundError('Order not found');
+
+    const items = await OrderItemModel.find({
+      shopOrderId: { $in: shopOrders.map((so) => so._id) },
+    }).lean();
+
+    let cart = await CartModel.findOne({ customerId });
+    if (!cart) {
+      cart = await CartModel.create({ customerId });
+    }
+
+    const existingCartItems = await CartItemModel.find({ cartId: cart._id }).lean();
+    const existingMap = new Map(
+      existingCartItems.map((ci) => [`${String(ci.productId)}_${String(ci.shopId)}`, ci])
+    );
+
+    for (const item of items) {
+      const shopOrder = shopOrders.find((so) => String(so._id) === String(item.shopOrderId));
+      if (!shopOrder) continue;
+
+      const key = `${String(item.productId)}_${String(shopOrder.shopId)}`;
+      const existing = existingMap.get(key);
+
+      if (existing) {
+        await CartItemModel.findByIdAndUpdate(existing._id, {
+          $inc: { quantity: item.quantity },
+        });
+      } else {
+        await CartItemModel.create({
+          cartId: cart._id,
+          productId: item.productId,
+          shopId: shopOrder.shopId,
           quantity: item.quantity,
-          isGroupDeal: false,
+          isGroupDeal: item.isGroupDeal,
+          groupCampaignId: item.groupCampaignId,
         });
       }
     }
 
-    return cartService.getComputedCart(customerId);
+    return CartItemModel.find({ cartId: cart._id }).lean();
   },
 };

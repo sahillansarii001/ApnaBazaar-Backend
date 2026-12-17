@@ -17,6 +17,7 @@ import {
   VendorSettlementModel,
 } from '@/models';
 import { notificationsService } from '@/modules/notifications/notifications.service';
+import { ordersService } from '@/modules/orders/orders.service';
 import { recordAuditEvent } from '@/services/auditService';
 import { emitSocketEvent } from '@/sockets/socketGateway';
 import { ForbiddenError, NotFoundError } from '@/utils/errors';
@@ -310,6 +311,10 @@ export const vendorsService = {
         body: `${shop.name} updated order status to ${nextOrderStatus.replace(/_/g, ' ')}.`,
         category: 'ORDER_UPDATE',
       });
+    }
+
+    if (nextOrderStatus === 'READY_FOR_PICKUP') {
+      await ordersService.provisionDeliveryAssignmentForOrder(String(shopOrder.orderId));
     }
 
     emitSocketEvent(`order:${String(shopOrder.orderId)}`, 'order:status_updated', {
