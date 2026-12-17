@@ -79,18 +79,22 @@ export async function verifySupabaseOrAppToken(
   }
 
   if (env.SUPABASE_JWT_SECRET) {
-    const decodedSupabase = jwt.verify(
-      token,
-      env.SUPABASE_JWT_SECRET
-    ) as jwt.JwtPayload;
-    return {
-      subject: String(decodedSupabase.sub ?? ''),
-      phone:
-        typeof decodedSupabase.phone === 'string' ? decodedSupabase.phone : undefined,
-      email:
-        typeof decodedSupabase.email === 'string' ? decodedSupabase.email : undefined,
-      provider: 'supabase',
-    };
+    try {
+      const decodedSupabase = jwt.verify(
+        token,
+        env.SUPABASE_JWT_SECRET
+      ) as jwt.JwtPayload;
+      return {
+        subject: String(decodedSupabase.sub ?? ''),
+        phone:
+          typeof decodedSupabase.phone === 'string' ? decodedSupabase.phone : undefined,
+        email:
+          typeof decodedSupabase.email === 'string' ? decodedSupabase.email : undefined,
+        provider: 'supabase',
+      };
+    } catch {
+      // Fall through to remote verification when tokens use ECC (P-256) or rotated keys
+    }
   }
 
   const supabasePublic = getSupabasePublicClient();
