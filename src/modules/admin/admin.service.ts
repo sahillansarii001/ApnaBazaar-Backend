@@ -26,6 +26,7 @@ import {
   SupportTicketModel,
   UserModel,
   UserProfileModel,
+  UserRoleAssignmentModel,
   VendorModel,
   VendorSettlementModel,
 } from '@/models';
@@ -802,6 +803,35 @@ export const adminService = {
       role: ROLE_ENUM_TO_CLIENT_SLUG[user.primaryRole],
       status: params.status,
     };
+  },
+
+  async deleteUserAccount(params: { userId: string; adminUserId: string }) {
+    const user = await UserModel.findById(params.userId);
+    if (!user) throw new NotFoundError('User account not found');
+    if (user.primaryRole === 'SUPER_ADMIN') {
+      throw new ForbiddenError('Super Admin accounts cannot be deleted');
+    }
+
+    const uid = user._id;
+    await Promise.all([
+      UserModel.deleteOne({ _id: uid }),
+      UserProfileModel.deleteMany({ userId: uid }),
+      UserRoleAssignmentModel.deleteMany({ userId: uid }),
+      CustomerModel.deleteMany({ userId: uid }),
+      VendorModel.deleteMany({ userId: uid }),
+      DeliveryPartnerModel.deleteMany({ userId: uid }),
+      BuildingAdminModel.deleteMany({ userId: uid }),
+    ]);
+
+    await recordAuditEvent({
+      actorUserId: params.adminUserId,
+      actorRole: 'SUPER_ADMIN',
+      action: 'USER_ACCOUNT_DELETED',
+      resourceType: 'User',
+      resourceId: String(uid),
+    });
+
+    return { userId: String(uid), deleted: true };
   },
 
   async updateUserDetails(params: {

@@ -175,6 +175,18 @@ adminRouter.patch(
   })
 );
 
+adminRouter.delete(
+  '/users/:userId',
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const result = await adminService.deleteUserAccount({
+      userId: String(req.params.userId),
+      adminUserId: principal.userId,
+    });
+    sendSuccess(res, result, 'User account deleted');
+  })
+);
+
 adminRouter.patch(
   '/users/:userId',
   validateBody(profileDetailsUpdateSchema),
