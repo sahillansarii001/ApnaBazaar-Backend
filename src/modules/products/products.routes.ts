@@ -29,6 +29,7 @@ const createProductSchema = z.object({
   mrp: z.number().positive().optional(),
   stockCount: z.number().int().min(0),
   stockUnit: z.string().trim().min(1),
+  imageUrl: z.string().trim().optional(),
 });
 
 const updateProductSchema = z.object({

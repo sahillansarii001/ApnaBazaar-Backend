@@ -184,6 +184,7 @@ export const productsService = {
     mrp?: number;
     stockCount: number;
     stockUnit: string;
+    imageUrl?: string;
   }) {
     const shop = await ShopModel.findOne({
       vendorId: params.vendorId,
@@ -244,6 +245,7 @@ export const productsService = {
       sellingPrice: params.price,
       discountPercent: 0,
       imageKey: 'basmatiRice',
+      imageUrl: params.imageUrl,
       isActive: true,
     });
 
@@ -275,6 +277,7 @@ export const productsService = {
       isLowStock: inventory.isLowStock,
       isActive: product.isActive,
       imageKey: product.imageKey,
+      imageUrl: product.imageUrl,
     };
   },
 
