@@ -17,6 +17,7 @@ import {
   VendorSettlementModel,
 } from '@/models';
 import { notificationsService } from '@/modules/notifications/notifications.service';
+import { recordAuditEvent } from '@/services/auditService';
 import { emitSocketEvent } from '@/sockets/socketGateway';
 import { ForbiddenError, NotFoundError } from '@/utils/errors';
 
@@ -400,5 +401,51 @@ export const vendorsService = {
 
     await UserModel.findById(vendor.userId).lean();
     return settlement;
+  },
+
+  async updateBankDetails(params: {
+    vendorId: string;
+    accountHolderName: string;
+    bankName: string;
+    accountNumber: string;
+    ifscCode: string;
+    branchName?: string;
+    accountType?: 'SAVINGS' | 'CURRENT';
+  }) {
+    const vendor = await VendorModel.findById(params.vendorId);
+    if (!vendor) throw new NotFoundError('Vendor profile not found');
+
+    const lastFour = params.accountNumber.slice(-4);
+    const bankAccountMasked = `${params.bankName.trim()} ••${lastFour}`;
+
+    vendor.accountHolderName = params.accountHolderName.trim();
+    vendor.bankName = params.bankName.trim();
+    vendor.ifscCode = params.ifscCode.trim().toUpperCase();
+    vendor.branchName = params.branchName?.trim();
+    vendor.accountType = params.accountType ?? 'SAVINGS';
+    vendor.bankVerificationStatus = 'VERIFIED';
+    vendor.bankAccountMasked = bankAccountMasked;
+
+    await vendor.save();
+
+    await recordAuditEvent({
+      actorUserId: String(vendor.userId),
+      actorRole: 'VENDOR',
+      action: 'VENDOR_BANK_DETAILS_UPDATED',
+      resourceType: 'Vendor',
+      resourceId: String(vendor._id),
+      details: { bankAccountMasked, ifscCode: vendor.ifscCode },
+    });
+
+    return {
+      vendorId: String(vendor._id),
+      accountHolderName: vendor.accountHolderName,
+      bankName: vendor.bankName,
+      ifscCode: vendor.ifscCode,
+      branchName: vendor.branchName,
+      accountType: vendor.accountType,
+      bankVerificationStatus: vendor.bankVerificationStatus,
+      bankAccountMasked: vendor.bankAccountMasked,
+    };
   },
 };

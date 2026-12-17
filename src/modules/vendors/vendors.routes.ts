@@ -35,6 +35,15 @@ const toggleShopOpenSchema = z.object({
   isOpen: z.boolean().optional(),
 });
 
+const updateBankDetailsSchema = z.object({
+  accountHolderName: z.string().trim().min(2),
+  bankName: z.string().trim().min(2),
+  accountNumber: z.string().trim().min(8).max(20),
+  ifscCode: z.string().trim().regex(/^[A-Z]{4}0[A-Z0-9]{6}$/i, 'Enter a valid 11-digit IFSC code'),
+  branchName: z.string().trim().optional(),
+  accountType: z.enum(['SAVINGS', 'CURRENT']).optional(),
+});
+
 export const vendorsRouter = Router();
 
 vendorsRouter.use(authenticate, requireRoles('VENDOR'), requireApprovedPartnerAccount);
@@ -98,5 +107,19 @@ vendorsRouter.post(
     const principal = getPrincipal(req);
     const settlement = await vendorsService.requestBalanceWithdrawal(principal.vendorId!);
     sendSuccess(res, settlement, 'Payout settlement request recorded');
+  })
+);
+
+vendorsRouter.put(
+  '/bank-details',
+  validateBody(updateBankDetailsSchema),
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const body = req.body as z.infer<typeof updateBankDetailsSchema>;
+    const updated = await vendorsService.updateBankDetails({
+      vendorId: principal.vendorId!,
+      ...body,
+    });
+    sendSuccess(res, updated, 'Vendor bank details updated');
   })
 );

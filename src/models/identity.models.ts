@@ -169,6 +169,12 @@ export interface VendorDocument extends Document {
   userId: Types.ObjectId;
   ownerName: string;
   panNumber?: string;
+  accountHolderName?: string;
+  bankName?: string;
+  ifscCode?: string;
+  branchName?: string;
+  accountType?: 'SAVINGS' | 'CURRENT';
+  bankVerificationStatus: 'NOT_ADDED' | 'PENDING_VERIFICATION' | 'VERIFIED' | 'VERIFICATION_FAILED' | 'CHANGE_REQUESTED';
   bankAccountMasked: string;
   availableBalance: number;
   pendingSettlement: number;
@@ -183,6 +189,16 @@ const vendorSchema = new Schema<VendorDocument>(
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
     ownerName: { type: String, required: true },
     panNumber: { type: String },
+    accountHolderName: { type: String },
+    bankName: { type: String },
+    ifscCode: { type: String },
+    branchName: { type: String },
+    accountType: { type: String, enum: ['SAVINGS', 'CURRENT'], default: 'SAVINGS' },
+    bankVerificationStatus: {
+      type: String,
+      enum: ['NOT_ADDED', 'PENDING_VERIFICATION', 'VERIFIED', 'VERIFICATION_FAILED', 'CHANGE_REQUESTED'],
+      default: 'VERIFIED',
+    },
     bankAccountMasked: { type: String, default: 'HDFC ••4821' },
     availableBalance: { type: Number, default: 0 },
     pendingSettlement: { type: Number, default: 0 },
