@@ -121,6 +121,19 @@ export function createApp() {
   });
 
   const v1Router = Router();
+  v1Router.get('/health', (_req, res) => {
+    const databaseConnected = mongoose.connection.readyState === 1;
+    res.status(databaseConnected ? 200 : 503).json({
+      success: databaseConnected,
+      service: 'apnabazaar-backend',
+      environment: env.NODE_ENV,
+      database: databaseConnected ? 'connected' : 'disconnected',
+      databaseMode: getDatabaseConnectionMode(),
+      queueDriver: getQueueDriverStatus(),
+      integrations: integrationFlags,
+      timestamp: new Date().toISOString(),
+    });
+  });
   v1Router.use('/auth', authRouter);
   v1Router.use('/users', usersRouter);
   v1Router.use('/customers', customersRouter);
