@@ -288,6 +288,7 @@ export const productsService = {
     price?: number;
     stockCount?: number;
     isActive?: boolean;
+    imageUrl?: string;
   }) {
     const shop = await ShopModel.findOne({ vendorId: params.vendorId }).lean();
     if (!shop) throw new NotFoundError('Vendor shop not found');
@@ -301,6 +302,7 @@ export const productsService = {
 
     if (params.price !== undefined) product.sellingPrice = params.price;
     if (params.isActive !== undefined) product.isActive = params.isActive;
+    if (params.imageUrl !== undefined) product.imageUrl = params.imageUrl;
     await product.save();
 
     if (params.stockCount !== undefined) {

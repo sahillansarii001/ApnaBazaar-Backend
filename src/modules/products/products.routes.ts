@@ -36,6 +36,7 @@ const updateProductSchema = z.object({
   price: z.number().positive().optional(),
   stockCount: z.number().int().min(0).optional(),
   isActive: z.boolean().optional(),
+  imageUrl: z.string().trim().optional(),
 });
 
 export const productsRouter = Router();
