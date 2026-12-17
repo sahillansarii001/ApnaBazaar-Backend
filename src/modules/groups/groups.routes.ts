@@ -120,8 +120,7 @@ groupsRouter.get(
 groupsRouter.post(
   '/',
   authenticate,
-  requireRoles('CUSTOMER', 'VENDOR'),
-  requireApprovedPartnerAccount,
+  requireRoles('BUILDING_ADMIN', 'CUSTOMER', 'VENDOR', 'SUPER_ADMIN'),
   validateBody(createGroupDealSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
@@ -182,6 +181,20 @@ groupsRouter.delete(
       principal.userId
     );
     sendSuccess(res, updated, 'Left group campaign');
+  })
+);
+
+groupsRouter.post(
+  '/:dealId/place-order',
+  authenticate,
+  requireRoles('BUILDING_ADMIN', 'SUPER_ADMIN'),
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const result = await groupsService.placeConsolidatedGroupOrder(
+      String(req.params.dealId),
+      principal.userId
+    );
+    sendSuccess(res, result, 'Consolidated group order submitted to vendor');
   })
 );
 

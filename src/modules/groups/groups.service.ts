@@ -580,7 +580,8 @@ export const groupsService = {
 
     const targetAchieved = campaign.currentQuantity >= campaign.targetQuantity;
     if (!targetAchieved && campaign.shortfallPolicy === 'CANCEL_AND_REFUND') {
-      return this.cancelCampaign(campaignId, actorUserId, 'SHORTFALL_CANCELLED');
+      const cancelled = await this.cancelCampaign(campaignId, actorUserId, 'SHORTFALL_CANCELLED');
+      return { campaign: cancelled, generatedOrderIds: [] };
     }
 
     const finalTierPrice = targetAchieved
@@ -801,5 +802,36 @@ export const groupsService = {
     for (const campaign of expiredCampaigns) {
       await this.processCampaignDeadline(String(campaign._id));
     }
+  },
+
+  async placeConsolidatedGroupOrder(campaignId: string, adminUserId: string) {
+    const campaign = await GroupCampaignModel.findById(campaignId);
+    if (!campaign) throw new NotFoundError('Group campaign not found');
+
+    const participants = await GroupParticipantModel.find({
+      campaignId: campaign._id,
+    }).lean();
+
+    if (participants.length === 0) {
+      throw new BadRequestError('Cannot place a group order without participating residents');
+    }
+
+    const result = await this.completeCampaign(campaignId, adminUserId);
+    const generatedOrderIds = 'generatedOrderIds' in result ? result.generatedOrderIds : [];
+
+    emitSocketEvent(`building:${String(campaign.buildingId)}`, 'group_deal:order_placed', {
+      campaignId: String(campaign._id),
+      buildingName: campaign.buildingName,
+      totalQuantity: campaign.currentQuantity,
+      orderCount: generatedOrderIds.length,
+    });
+
+    return {
+      success: true,
+      campaignId: String(campaign._id),
+      totalQuantity: campaign.currentQuantity,
+      totalParticipants: participants.length,
+      generatedOrderIds,
+    };
   },
 };
