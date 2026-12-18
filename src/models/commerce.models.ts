@@ -147,6 +147,8 @@ export interface GroupParticipantDocument extends Document {
   unitPriceAtLock: number;
   isCreator: boolean;
   regularConsentAccepted: boolean;
+  isOrderDone: boolean;
+  orderDoneAt?: Date;
   shopOrderId?: Types.ObjectId;
   joinedAt: Date;
 }
@@ -162,6 +164,8 @@ const groupParticipantSchema = new Schema<GroupParticipantDocument>(
     unitPriceAtLock: { type: Number, required: true },
     isCreator: { type: Boolean, default: false },
     regularConsentAccepted: { type: Boolean, default: false },
+    isOrderDone: { type: Boolean, default: false },
+    orderDoneAt: { type: Date },
     shopOrderId: { type: Schema.Types.ObjectId, ref: 'ShopOrder' },
     joinedAt: { type: Date, default: Date.now },
   },

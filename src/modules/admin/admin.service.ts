@@ -126,7 +126,26 @@ export const adminService = {
     const allProfiles = await UserProfileModel.find().lean();
     const profileByUserId = new Map(allProfiles.map((p) => [String(p.userId), p]));
 
+    const customerStatsById = new Map<string, { ordersCount: number; totalSpent: number }>();
+    for (const order of orders) {
+      if (
+        order.overallStatus === 'CANCELLED' ||
+        order.overallStatus === 'REFUNDED' ||
+        order.overallStatus === 'FAILED'
+      ) {
+        continue;
+      }
+      const key = String(order.customerId);
+      const current = customerStatsById.get(key) ?? { ordersCount: 0, totalSpent: 0 };
+      current.ordersCount += 1;
+      current.totalSpent += order.payableTotal;
+      customerStatsById.set(key, current);
+    }
+
     const mappedCustomers = customers.map((customer) => {
+      const liveStats = customerStatsById.get(String(customer._id));
+      const ordersCount = liveStats?.ordersCount ?? customer.ordersCount;
+      const totalSpent = liveStats?.totalSpent ?? customer.totalSpent;
       const user = customer.userId as unknown as {
         _id: unknown;
         phone: string;
@@ -148,8 +167,8 @@ export const adminService = {
         fullName: profile?.fullName ?? 'Customer',
         maskedPhone: `${maskPhoneNumber(user?.phone ?? '')} • Joined ${joinedMonth}`,
         joinedMonth,
-        ordersCount: customer.ordersCount,
-        totalSpentText: `${customer.ordersCount} orders • ₹${customer.totalSpent.toLocaleString('en-IN')} spent`,
+        ordersCount,
+        totalSpentText: `${ordersCount} ${ordersCount === 1 ? 'order' : 'orders'} • ₹${totalSpent.toLocaleString('en-IN')} spent`,
         zone: customer.zone,
         status: (customer.status === 'BLOCKED' || user?.accountStatus === 'BLOCKED'
           ? 'blocked'
@@ -395,7 +414,7 @@ export const adminService = {
         metaLine: `${order.placedAt.toLocaleTimeString('en-IN', {
           hour: '2-digit',
           minute: '2-digit',
-        })}${totalItemsCount > 0 ? ` • ${totalItemsCount} items` : ''}${
+        })}${totalItemsCount > 0 ? ` • ${totalItemsCount} ${totalItemsCount === 1 ? 'item' : 'items'}` : ''}${
           partnerName ? ` • Partner: ${partnerName}` : ''
         }`,
         ...(assignment && partnerName
@@ -515,11 +534,17 @@ export const adminService = {
 
       if (account.primaryRole === 'CUSTOMER' && customer) {
         zone = customer.zone;
-        summaryText = `${customer.ordersCount} orders • ₹${customer.totalSpent.toLocaleString('en-IN')} spent`;
+        const liveStats = customerStatsById.get(String(customer._id));
+        const ordersCount = liveStats?.ordersCount ?? customer.ordersCount;
+        const totalSpent = liveStats?.totalSpent ?? customer.totalSpent;
+        summaryText = `${ordersCount} ${ordersCount === 1 ? 'order' : 'orders'} • ₹${totalSpent.toLocaleString('en-IN')} spent`;
       } else if (account.primaryRole === 'VENDOR') {
         zone = shop?.name ? `${shop.name} • ${shop.area}` : 'Vendor Shop';
         const approval = shop?.approvalStatus ?? vendor?.approvalStatus ?? 'PENDING';
-        summaryText = `Shop: ${approval} • ₹${Math.round(vendor?.totalRevenue ?? 0).toLocaleString('en-IN')} revenue`;
+        const liveRevenue = shop
+          ? shopSalesTotals.get(String(shop._id))?.revenue ?? vendor?.totalRevenue ?? 0
+          : vendor?.totalRevenue ?? 0;
+        summaryText = `Shop: ${approval} • ₹${Math.round(liveRevenue).toLocaleString('en-IN')} revenue`;
       } else if (account.primaryRole === 'DELIVERY_PARTNER') {
         zone = partner?.zone ?? 'Delivery Zone';
         const kyc = partner?.verificationStatus ?? 'PENDING';

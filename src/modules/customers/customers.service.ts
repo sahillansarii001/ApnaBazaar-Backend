@@ -247,7 +247,7 @@ export const customersService = {
         rating: shop.rating,
         deliveryEtaMins: shop.deliveryEtaMins,
         activeGroupDealsCount: dealsCount,
-        subtitle: `0.4 km • ${shop.deliveryEtaMins} mins • ${dealsCount} Group Deals`,
+        subtitle: `0.4 km • ${shop.deliveryEtaMins} ${shop.deliveryEtaMins === 1 ? 'min' : 'mins'} • ${dealsCount} ${dealsCount === 1 ? 'Group Deal' : 'Group Deals'}`,
         imageKey: shop.imageKey,
       };
     });

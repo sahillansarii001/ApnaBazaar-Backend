@@ -185,6 +185,8 @@ export const productsService = {
     stockCount: number;
     stockUnit: string;
     imageUrl?: string;
+    groupTargetQuantity?: number;
+    groupDiscountPercent?: number;
   }) {
     const shop = await ShopModel.findOne({
       vendorId: params.vendorId,
@@ -244,6 +246,8 @@ export const productsService = {
       mrp: params.mrp ?? params.price,
       sellingPrice: params.price,
       discountPercent: 0,
+      groupTargetQuantity: params.groupTargetQuantity,
+      groupDiscountPercent: params.groupDiscountPercent,
       imageKey: 'basmatiRice',
       imageUrl: params.imageUrl,
       isActive: true,
@@ -278,6 +282,8 @@ export const productsService = {
       isActive: product.isActive,
       imageKey: product.imageKey,
       imageUrl: product.imageUrl,
+      groupTargetQuantity: product.groupTargetQuantity,
+      groupDiscountPercent: product.groupDiscountPercent,
     };
   },
 
@@ -289,6 +295,8 @@ export const productsService = {
     stockCount?: number;
     isActive?: boolean;
     imageUrl?: string;
+    groupTargetQuantity?: number;
+    groupDiscountPercent?: number;
   }) {
     const shop = await ShopModel.findOne({ vendorId: params.vendorId }).lean();
     if (!shop) throw new NotFoundError('Vendor shop not found');
@@ -302,6 +310,8 @@ export const productsService = {
 
     if (params.price !== undefined) product.sellingPrice = params.price;
     if (params.isActive !== undefined) product.isActive = params.isActive;
+    if (params.groupTargetQuantity !== undefined) product.groupTargetQuantity = params.groupTargetQuantity;
+    if (params.groupDiscountPercent !== undefined) product.groupDiscountPercent = params.groupDiscountPercent;
     if (params.imageUrl !== undefined) product.imageUrl = params.imageUrl;
     await product.save();
 

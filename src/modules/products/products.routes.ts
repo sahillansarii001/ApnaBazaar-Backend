@@ -30,6 +30,8 @@ const createProductSchema = z.object({
   stockCount: z.number().int().min(0),
   stockUnit: z.string().trim().min(1),
   imageUrl: z.string().trim().optional(),
+  groupTargetQuantity: z.number().int().min(1).max(500).optional(),
+  groupDiscountPercent: z.number().min(0).max(100).optional(),
 });
 
 const updateProductSchema = z.object({
@@ -37,6 +39,8 @@ const updateProductSchema = z.object({
   stockCount: z.number().int().min(0).optional(),
   isActive: z.boolean().optional(),
   imageUrl: z.string().trim().optional(),
+  groupTargetQuantity: z.number().int().min(1).max(500).optional(),
+  groupDiscountPercent: z.number().min(0).max(100).optional(),
 });
 
 export const productsRouter = Router();

@@ -290,6 +290,10 @@ export const groupsService = {
       currentQuantity: campaign.currentQuantity,
       targetQuantity: campaign.targetQuantity,
       participantsCount: participants.length,
+      finishedParticipantsCount: participants.filter((participant) => participant.isOrderDone)
+        .length,
+      allParticipantsDone:
+        participants.length > 0 && participants.every((participant) => participant.isOrderDone),
       timeRemainingText:
         remainingMs === 0
           ? 'Expired'
@@ -328,6 +332,7 @@ export const groupsService = {
           currentUserId && String(participant.userId) === currentUserId
         ),
         regularConsentAccepted: participant.regularConsentAccepted,
+        isOrderDone: Boolean(participant.isOrderDone),
       })),
       isNearby: true,
       joinedByCurrentUser: Boolean(currentParticipant),
@@ -341,6 +346,7 @@ export const groupsService = {
   async listCampaigns(params: {
     status?: string;
     shopId?: string;
+    buildingId?: string;
     currentUserId?: string;
   }) {
     const filter: Record<string, unknown> = {};
@@ -350,6 +356,7 @@ export const groupsService = {
       filter.status = { $in: ['ACTIVE', 'TARGET_REACHED'] };
     }
     if (params.shopId) filter.shopId = params.shopId;
+    if (params.buildingId) filter.buildingId = params.buildingId;
 
     const campaigns = await GroupCampaignModel.find(filter)
       .sort({ createdAt: -1 })
@@ -399,14 +406,27 @@ export const groupsService = {
     ]);
     if (!creatorUser) throw new NotFoundError('Creator user not found');
 
+    const resolvedTargetQuantity =
+      product.groupTargetQuantity && product.groupTargetQuantity >= 4
+        ? product.groupTargetQuantity
+        : params.targetQuantity;
+    const groupDiscountPercent = product.groupDiscountPercent ?? 0;
+    const groupSellingPrice =
+      groupDiscountPercent > 0
+        ? roundRupees(product.sellingPrice * (1 - groupDiscountPercent / 100))
+        : product.sellingPrice;
+
+    const hasProductGroupConfig = Boolean(
+      product.groupTargetQuantity && product.groupTargetQuantity >= 4
+    );
     const resolvedTiers: TierDefinitionInput[] =
-      params.tiers && params.tiers.length > 0
+      !hasProductGroupConfig && params.tiers && params.tiers.length > 0
         ? validateCustomGroupTiers(params.tiers)
         : buildDefaultGroupDiscountTiers({
-            targetQuantity: params.targetQuantity,
+            targetQuantity: resolvedTargetQuantity,
             unitLabel: product.unitLabel,
             regularPrice: product.mrp,
-            sellingPrice: product.sellingPrice,
+            sellingPrice: groupSellingPrice,
           });
 
     const startingPrice = resolveTierPriceForQuantity(
@@ -450,7 +470,7 @@ export const groupsService = {
       creatorUserId: params.creatorUserId,
       creatorName,
       creatorInitials: extractInitials(creatorName),
-      targetQuantity: params.targetQuantity,
+      targetQuantity: resolvedTargetQuantity,
       currentQuantity: params.initialQuantity,
       unitLabel: product.unitLabel,
       regularPrice: product.mrp,
@@ -459,7 +479,7 @@ export const groupsService = {
       shortfallPolicy: params.shortfallPolicy ?? 'CANCEL_AND_REFUND',
       deadlineAt,
       status:
-        params.initialQuantity >= params.targetQuantity ? 'TARGET_REACHED' : 'ACTIVE',
+        params.initialQuantity >= resolvedTargetQuantity ? 'TARGET_REACHED' : 'ACTIVE',
     });
 
     try {
@@ -562,6 +582,8 @@ export const groupsService = {
     if (existingParticipant) {
       existingParticipant.quantity = existingParticipant.quantity + deltaQuantity;
       existingParticipant.unitPriceAtLock = unlockedPrice;
+      existingParticipant.isOrderDone = false;
+      existingParticipant.orderDoneAt = undefined;
       if (params.flatLabel) existingParticipant.flatLabel = params.flatLabel;
       await existingParticipant.save();
     } else {
@@ -574,6 +596,7 @@ export const groupsService = {
         quantity: params.quantity,
         unitPriceAtLock: unlockedPrice,
         isCreator: false,
+        isOrderDone: false,
       });
     }
 
@@ -619,6 +642,22 @@ export const groupsService = {
     }
 
     return this.serializeCampaign(String(campaign._id), params.userId);
+  },
+
+  async markParticipantDone(campaignId: string, userId: string) {
+    const campaign = await GroupCampaignModel.findById(campaignId);
+    if (!campaign) throw new NotFoundError('Group campaign not found');
+    if (campaign.status !== 'ACTIVE' && campaign.status !== 'TARGET_REACHED') {
+      throw new BadRequestError('This group campaign is closed for adding items');
+    }
+    const participant = await GroupParticipantModel.findOne({ campaignId, userId });
+    if (!participant) {
+      throw new BadRequestError('Join the group order and add your items first');
+    }
+    participant.isOrderDone = true;
+    participant.orderDoneAt = new Date();
+    await participant.save();
+    return this.serializeCampaign(campaignId, userId);
   },
 
   async leaveGroupCampaign(campaignId: string, userId: string) {
@@ -988,6 +1027,14 @@ export const groupsService = {
     if (!product || !shop) throw new NotFoundError('Campaign product or shop missing');
     if (participants.length === 0) {
       throw new BadRequestError('Cannot place a group order without participating residents');
+    }
+    const unfinishedCount = participants.filter((participant) => !participant.isOrderDone).length;
+    if (unfinishedCount > 0) {
+      throw new BadRequestError(
+        `Cannot place the group order yet. ${unfinishedCount} ${
+          unfinishedCount === 1 ? 'resident has' : 'residents have'
+        } not finished adding items.`
+      );
     }
 
     const targetAchieved = campaign.currentQuantity >= campaign.targetQuantity;

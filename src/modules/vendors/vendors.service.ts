@@ -109,6 +109,22 @@ export const vendorsService = {
 
     const parentOrderById = new Map(parentOrders.map((order) => [String(order._id), order]));
 
+    const groupCampaignIdByShopOrderId = new Map<string, string>();
+    for (const item of orderItems) {
+      if (item.groupCampaignId) {
+        groupCampaignIdByShopOrderId.set(String(item.shopOrderId), String(item.groupCampaignId));
+      }
+    }
+    const groupCampaignIds = Array.from(new Set(groupCampaignIdByShopOrderId.values()));
+    const groupCampaignDocs = groupCampaignIds.length
+      ? await GroupCampaignModel.find({ _id: { $in: groupCampaignIds } })
+          .select('campaignCode')
+          .lean()
+      : [];
+    const groupCampaignCodeById = new Map(
+      groupCampaignDocs.map((campaign) => [String(campaign._id), campaign.campaignCode])
+    );
+
     const mappedOrders = shopOrders.map((shopOrder) => {
       const parent = parentOrderById.get(String(shopOrder.orderId));
       const customerDoc = parent?.customerId as unknown as
@@ -153,14 +169,92 @@ export const vendorsService = {
         status: ORDER_TO_VENDOR_STATUS[shopOrder.status] ?? 'new',
         rawStatus: shopOrder.status,
         isGroupDeal: shopOrder.isGroupDeal,
+        groupCampaignId: groupCampaignIdByShopOrderId.get(String(shopOrder._id)),
+        shopOrderIds: [String(shopOrder._id)],
+        groupParticipants: [] as Array<{
+          shopOrderId: string;
+          orderNumber: string;
+          name: string;
+          flatLabel: string;
+          addressLine: string;
+          itemsLine: string;
+          amount: number;
+          paymentStatus: string;
+          status: 'new' | 'preparing' | 'ready' | 'done';
+        }>,
+        flatLabel: parent?.flatLabel ?? '',
+        buildingName: parent?.buildingName ?? '',
         packages: packagesForOrder.map((pkg) => ({
           id: String(pkg._id),
+          shopOrderId: String(shopOrder._id),
           packageCode: pkg.packageCode,
           pickupVerified: pkg.pickupVerified,
           handoverVerified: pkg.handoverVerified,
         })),
       };
     });
+
+    const groupedOrders: typeof mappedOrders = [];
+    const groupBuckets = new Map<string, typeof mappedOrders>();
+    for (const order of mappedOrders) {
+      if (order.isGroupDeal && order.groupCampaignId) {
+        const bucket = groupBuckets.get(order.groupCampaignId) ?? [];
+        bucket.push(order);
+        groupBuckets.set(order.groupCampaignId, bucket);
+      } else {
+        groupedOrders.push(order);
+      }
+    }
+
+    const statusRank: Record<string, number> = {
+      new: 0,
+      preparing: 1,
+      ready: 2,
+      done: 3,
+    };
+    for (const [campaignId, members] of groupBuckets.entries()) {
+      const primary = members[0];
+      if (!primary) continue;
+      const mergedStatus = members.reduce(
+        (lowest, member) =>
+          (statusRank[member.status] ?? 0) < (statusRank[lowest] ?? 0) ? member.status : lowest,
+        primary.status
+      );
+      const allSamePayment = members.every(
+        (member) => member.paymentStatus === primary.paymentStatus
+      );
+      groupedOrders.push({
+        ...primary,
+        orderNumber: groupCampaignCodeById.get(campaignId)
+          ? `GROUP ${groupCampaignCodeById.get(campaignId)}`
+          : `${primary.orderNumber} (Group)`,
+        customerName: `${members.length} ${members.length === 1 ? 'resident' : 'residents'} • Group Order`,
+        summaryText: `${primary.placedTime} • ${members.length} ${members.length === 1 ? 'order' : 'orders'}`,
+        itemsLine: `${members.length} ${members.length === 1 ? 'resident' : 'residents'} • Group Deal`,
+        addressLine: primary.buildingName
+          ? `${primary.buildingName} • ${members.length} ${members.length === 1 ? 'flat' : 'flats'}`
+          : primary.addressLine,
+        amount: members.reduce((sum, member) => sum + member.amount, 0),
+        paymentStatus: allSamePayment
+          ? primary.paymentStatus
+          : `${members.filter((member) => member.paymentStatus.startsWith('Paid')).length}/${members.length} paid`,
+        status: mergedStatus,
+        isGroupDeal: true,
+        shopOrderIds: members.flatMap((member) => member.shopOrderIds ?? [member.id]),
+        groupParticipants: members.map((member) => ({
+          shopOrderId: member.id,
+          orderNumber: member.orderNumber,
+          name: member.customerName,
+          flatLabel: member.flatLabel,
+          addressLine: member.addressLine,
+          itemsLine: member.itemsLine,
+          amount: member.amount,
+          paymentStatus: member.paymentStatus,
+          status: member.status,
+        })),
+        packages: members.flatMap((member) => member.packages ?? []),
+      });
+    }
 
     const [categories, inventories, tiers, participants] = await Promise.all([
       CategoryModel.find({
@@ -273,7 +367,7 @@ export const vendorsService = {
       availableBalance: vendor.availableBalance,
       pendingSettlement: vendor.pendingSettlement,
       totalRevenue: vendor.totalRevenue,
-      orders: mappedOrders,
+      orders: groupedOrders,
       products: mappedProducts,
       deals: mappedDeals,
       hourlySales: [],

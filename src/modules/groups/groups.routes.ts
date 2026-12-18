@@ -49,9 +49,14 @@ groupsRouter.get(
   '/',
   optionalAuthenticate,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const buildingAdminBuildingId =
+      req.principal?.activeRole === 'BUILDING_ADMIN' && req.query.mine === 'true'
+        ? req.principal.buildingId
+        : undefined;
     const deals = await groupsService.listCampaigns({
       status: typeof req.query.status === 'string' ? req.query.status : undefined,
       shopId: typeof req.query.shopId === 'string' ? req.query.shopId : undefined,
+      buildingId: buildingAdminBuildingId,
       currentUserId: req.principal?.userId,
     });
     sendSuccess(res, deals, 'Group deals fetched');
@@ -120,7 +125,7 @@ groupsRouter.get(
 groupsRouter.post(
   '/',
   authenticate,
-  requireRoles('BUILDING_ADMIN', 'CUSTOMER', 'VENDOR', 'SUPER_ADMIN'),
+  requireRoles('CUSTOMER', 'VENDOR', 'SUPER_ADMIN'),
   validateBody(createGroupDealSchema),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const principal = getPrincipal(req);
@@ -170,6 +175,20 @@ groupsRouter.patch(
       replaceExisting: true,
     });
     sendSuccess(res, updated, 'Group contribution updated');
+  })
+);
+
+groupsRouter.post(
+  '/:dealId/done',
+  authenticate,
+  requireRoles('CUSTOMER'),
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const principal = getPrincipal(req);
+    const updated = await groupsService.markParticipantDone(
+      String(req.params.dealId),
+      principal.userId
+    );
+    sendSuccess(res, updated, 'Resident finished adding items');
   })
 );
 

@@ -6,6 +6,7 @@ import {
 } from '@/constants/domainRules';
 import { calculateRouteMetrics } from '@/integrations/maps/googleMapsAdapter';
 import { createRazorpayPaymentOrder } from '@/integrations/razorpay/razorpayAdapter';
+import { cartService } from '@/modules/cart/cart.service';
 import {
   BuildingModel,
   CartItemModel,
@@ -600,7 +601,7 @@ export const ordersService = {
       await notificationsService.createAndQueue({
         userId: String(customer.userId),
         title: `Order Confirmed ${order.orderNumber}`,
-        body: `Your order across ${shopOrders.length} local shop(s) is confirmed.`,
+        body: `Your order across ${shopOrders.length} local ${shopOrders.length === 1 ? 'shop' : 'shops'} is confirmed.`,
         category: 'ORDER_CONFIRMED',
       });
       emitSocketEvent(`user:${String(customer.userId)}`, 'order:status_updated', {
@@ -1021,6 +1022,6 @@ export const ordersService = {
       }
     }
 
-    return CartItemModel.find({ cartId: cart._id }).lean();
+    return cartService.getComputedCart(customerId);
   },
 };

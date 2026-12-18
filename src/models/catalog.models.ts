@@ -157,6 +157,8 @@ export interface ProductDocument extends Document {
   imageUrl?: string;
   isFeaturedPopular: boolean;
   isGroupDealEligible: boolean;
+  groupTargetQuantity?: number;
+  groupDiscountPercent?: number;
   isActive: boolean;
   deletedAt?: Date;
 }
@@ -179,6 +181,8 @@ const productSchema = new Schema<ProductDocument>(
     imageUrl: { type: String },
     isFeaturedPopular: { type: Boolean, default: false },
     isGroupDealEligible: { type: Boolean, default: true },
+    groupTargetQuantity: { type: Number, min: 1, max: 500 },
+    groupDiscountPercent: { type: Number, min: 0, max: 100 },
     isActive: { type: Boolean, default: true },
     deletedAt: { type: Date },
   },
